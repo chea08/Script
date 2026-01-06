@@ -8,49 +8,46 @@
 # 以下为适配所有浏览器全能搜索、需要把浏览器的搜索引擎设置为：DuckDuckGo
 
 # gm (Google图片)
-^https:\/\/duckduckgo.com\/\?q=gm(\+|%20)([^&]+).+ https://www.google.com/search?&tbm=isch&q=$2 302
+^https:\/\/duckduckgo\.com\/\?q=gm(\+|%20)([^&]+).* https://www.google.com/search?tbm=isch&q=$2 302
 
 # gh (GitHub)
-^https:\/\/duckduckgo.com\/\?q=gh(\+|%20)([^&]+).+ https://github.com/search?q=$2 302
+^https:\/\/duckduckgo\.com\/\?q=gh(\+|%20)([^&]+).* https://github.com/search?q=$2 302
 
-# tf (Google 搜索 TestFlight)
-^https:\/\/duckduckgo.com\/\?q=tf(\+|%20)([^&]+).+ https://www.google.com/search?as_q=$2&as_sitesearch=testflight.apple.com 302
+# tf (TestFlight搜索)
+^https:\/\/duckduckgo\.com\/\?q=tf(\+|%20)([^&]+).* https://search.testflight.apple.com/search?term=$2 302
 
 # wb (微博)
-^https:\/\/duckduckgo.com\/\?q=wb(\+|%20)([^&]+).+ https://s.weibo.com/weibo/$2 302
+^https:\/\/duckduckgo\.com\/\?q=wb(\+|%20)([^&]+).* https://s.weibo.com/weibo?q=$2 302
 
 # wx (微信)
-^https:\/\/duckduckgo.com\/\?q=wx(\+|%20)([^&]+).+ https://weixin.sogou.com/weixinwap?query=$2 302
+^https:\/\/duckduckgo\.com\/\?q=wx(\+|%20)([^&]+).* https://weixin.sogou.com/weixin?type=2&query=$2 302
 
 # jd (京东)
-^https:\/\/duckduckgo.com\/\?q=jd(\+|%20)([^&]+).+ https://so.m.jd.com/ware/search.action?keyword=$2 302
+^https:\/\/duckduckgo\.com\/\?q=jd(\+|%20)([^&]+).* https://so.m.jd.com/ware/search.action?keyword=$2 302
 
 # tb (淘宝)
-^https:\/\/duckduckgo.com\/\?q=tb(\+|%20)([^&]+).+ https://s.m.taobao.com/h5?q=$2 302
+^https:\/\/duckduckgo\.com\/\?q=tb(\+|%20)([^&]+).* https://s.m.taobao.com/h5?q=$2 302
 
 # tm (天猫)
-^https:\/\/duckduckgo.com\/\?q=tm(\+|%20)([^&]+).+ https://s.m.tmall.com/m/search.htm?q=$2 302
+^https:\/\/duckduckgo\.com\/\?q=tm(\+|%20)([^&]+).* https://list.tmall.com/search_product.htm?q=$2 302
 
 # ytb (YouTube)
-^https:\/\/duckduckgo.com\/\?q=ytb(\+|%20)([^&]+).+ https://www.youtube.com/results?search_query=$2 302
+^https:\/\/duckduckgo\.com\/\?q=ytb(\+|%20)([^&]+).* https://www.youtube.com/results?search_query=$2 302
 
 # ph (PornHub)
-^https:\/\/duckduckgo.com\/\?q=ph(\+|%20)([^&]+).+ https://cn.pornhub.com/video/search?search=$2 302
+^https:\/\/duckduckgo\.com\/\?q=ph(\+|%20)([^&]+).* https://cn.pornhub.com/video/search?search=$2 302
 
-# db （豆瓣）
-^https:\/\/duckduckgo.com\/\?q=db(\+|%20)([^&]+).+ https://m.douban.com/search/?query=$2 302
+# db (豆瓣)
+^https:\/\/duckduckgo\.com\/\?q=db(\+|%20)([^&]+).* https://www.douban.com/search?q=$2 302
 
 # bi (必应)
-^https:\/\/duckduckgo.com\/\?q=bi(\+|%20)([^&]+).+ https://cn.bing.com/search?q=$2 302
+^https:\/\/duckduckgo\.com\/\?q=bi(\+|%20)([^&]+).* https://cn.bing.com/search?q=$2 302
 
 # bd (百度)
-^https:\/\/duckduckgo.com\/\?q=bd(\+|%20)([^&]+).+ https://www.baidu.com/s?wd=$2 302
+^https:\/\/duckduckgo\.com\/\?q=bd(\+|%20)([^&]+).* https://www.baidu.com/s?wd=$2 302
 
-# ddg (DuckDuckGo)
-^https:\/\/duckduckgo.com\/\?q=ddg(\+|%20)([^&]+).+ https://duckduckgo.com/?ia=about&q=$2 302
-
-# 无指令 (Google)
-^https:\/\/duckduckgo.com\/\?q=([^&]+).+ https://www.google.com/search?q=$1 302
+# 默认（其他搜索直跳 Google）
+^https:\/\/duckduckgo\.com\/\?q=([^&]+).* https://www.google.com/search?q=$1 302
 
 [MITM]
 hostname = %APPEND% duckduckgo.com
