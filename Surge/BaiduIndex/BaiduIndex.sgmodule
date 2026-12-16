@@ -1,0 +1,11 @@
+#!name=百度首页纯净搜索（Mock）
+#!desc=使用恢复的 Keywos 百度首页 HTML 替换百度首页，保留搜索表单，适配浅色和深色模式。
+#!author=chea08; original HTML by Keywos
+#!version=1.0.0
+#!homepage=https://github.com/chea08/Script/tree/main/Surge/BaiduIndex
+
+[Map Local]
+^https?:\/\/(?:www|m)\.baidu\.com(?:\/|\/\?(tn=&)?from=\w+)?$ data-type=file data=https://raw.githubusercontent.com/chea08/Script/main/Surge/BaiduIndex/index.html status-code=200 header="Content-Type: text/html; charset=utf-8"
+
+[MITM]
+hostname = %APPEND% www.baidu.com, m.baidu.com
