@@ -184,6 +184,22 @@
     var wanted = String(name).toLowerCase();
     var values = [];
     if (!headers || typeof headers !== 'object') return values;
+    if (Array.isArray(headers)) {
+      headers.forEach(function (item) {
+        if (!item || typeof item !== 'object') return;
+        var field = item.field || item.name || item.key;
+        if (String(field || '').toLowerCase() !== wanted) return;
+        var value = item.value;
+        if (Array.isArray(value)) {
+          value.forEach(function (entry) {
+            if (entry !== null && typeof entry !== 'undefined') values.push(String(entry));
+          });
+        } else if (value !== null && typeof value !== 'undefined') {
+          values.push(String(value));
+        }
+      });
+      return values;
+    }
     Object.keys(headers).forEach(function (key) {
       if (String(key).toLowerCase() !== wanted) return;
       var value = headers[key];
