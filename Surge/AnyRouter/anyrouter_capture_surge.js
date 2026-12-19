@@ -7,6 +7,7 @@
 (function () {
   'use strict';
 
+  var SCRIPT_VERSION = '1.1.0';
   var STORE_KEY = 'anyrouter_auth_v1';
   var SESSION_COOKIE = 'new_api_has_session';
   var API_PATTERN = /^https:\/\/anyrouter\.top\/api(?:\/|$)/i;
@@ -232,14 +233,27 @@
 
   function announceFirstCapture(auth, existedBefore) {
     var content = auth.username ? '账号：' + auth.username : (auth.userId ? '账号 ID：' + auth.userId : '');
-    console.log('[AnyRouter] 登录凭据已抓取' + (content ? '（' + content + '）' : ''));
+    var hasLoginCookie = hasCookie(auth.cookie, SESSION_COOKIE);
+    if (hasLoginCookie) {
+      console.log('[AnyRouter] 登录凭据已抓取（含登录 Cookie）' + (content ? '（' + content + '）' : ''));
+    } else {
+      console.log('[AnyRouter] 已抓到令牌，但没有抓到登录 Cookie；请完整刷新 AnyRouter 页面');
+    }
     if (existedBefore) return;
     try {
-      $notification.post(
-        'AnyRouter 凭据已抓取',
-        '自动签到已就绪',
-        '每日定时任务会先刷新令牌，再查询并完成签到。'
-      );
+      if (hasLoginCookie) {
+        $notification.post(
+          'AnyRouter 登录 Cookie 已抓取',
+          '自动签到已就绪',
+          '每日定时任务会先刷新令牌，再查询并完成签到。'
+        );
+      } else {
+        $notification.post(
+          'AnyRouter 未抓到登录 Cookie',
+          '当前只保存了令牌',
+          '请在已登录的 AnyRouter 页面执行完整刷新，并确认 Surge MITM 已开启。'
+        );
+      }
     } catch (e) {
       // Notification permission is optional; persistent storage already succeeded.
     }
@@ -278,6 +292,8 @@
       announceFirstCapture(next, false);
     } else if (previous.accessToken !== next.accessToken || previous.sessionId !== next.sessionId) {
       console.log('[AnyRouter] 登录凭据已更新');
+    } else if (previous.cookie !== next.cookie) {
+      console.log('[AnyRouter] 登录 Cookie 已更新');
     }
   }
 

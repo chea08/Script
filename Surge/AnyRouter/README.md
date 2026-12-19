@@ -34,13 +34,13 @@ https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_c
 
 ## 确认抓取成功
 
-刷新个人资料页后，在 Surge 的脚本日志中搜索 `[AnyRouter]`。第一次成功保存登录凭据时会看到类似日志：
+刷新个人资料页后，在 Surge 的脚本日志中搜索 `[AnyRouter]`。第一次成功保存登录凭据（包括登录 Cookie）时会看到类似日志：
 
 ```text
-[AnyRouter] 登录凭据已抓取（账号：你的用户名）
+[AnyRouter] 登录凭据已抓取（含登录 Cookie）（账号：你的用户名）
 ```
 
-同时会收到一次「AnyRouter 凭据已抓取」的本机通知。后续页面刷新令牌时只会更新本地凭据；日志不会显示凭据内容。
+同时会收到一次「AnyRouter 登录 Cookie 已抓取」的本机通知。若只抓到令牌、没有抓到登录 Cookie，脚本会明确提示并要求完整刷新已登录页面；这时自动签到尚未就绪。日志不会显示凭据内容。
 
 抓取脚本兼容两种页面状态：
 
@@ -64,7 +64,7 @@ https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_c
 
 AnyRouter 的访问令牌只保存在页面内存中，长期登录态来自浏览器 Cookie。以下情况脚本会发送「AnyRouter 需要重新登录」：
 
-- 刷新接口返回 HTTP 401，表示登录会话已经失效。
+- 刷新接口在去掉旧 Session ID 后仍返回 HTTP 401，表示登录会话已经失效。
 - 发起签到请求时令牌被拒绝，并且自动刷新重试一次后仍失败。
 - 本地只有已过期的访问令牌，且没有可用于刷新的登录 Cookie。
 
@@ -96,6 +96,6 @@ node --check anyrouter_checkin_surge.js
 node tests/test_anyrouter.js
 ```
 
-当前共 16 项离线测试，覆盖请求抓取、刷新响应抓取、失败不覆盖已有凭据、完整签到、已签到跳过、并发刷新与会话不匹配重试、401 重新登录、旧接口兼容、Turnstile、429 和敏感信息脱敏。
+当前共 18 项离线测试，覆盖请求抓取、数组格式请求头、刷新响应抓取、失败不覆盖已有凭据、完整签到、已签到跳过、并发刷新与会话不匹配重试、401 去掉旧 Session ID 后重试、旧接口兼容、Turnstile、429 和敏感信息脱敏。
 
 这些测试使用模拟的 Surge 环境，不会向真实 AnyRouter 站点发送签到请求。实网签到效果需要在 Surge 中安装模块并刷新网页确认抓取成功后，再观察定时任务或手动运行结果。

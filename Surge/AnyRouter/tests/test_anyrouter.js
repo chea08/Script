@@ -185,8 +185,28 @@ async function testCaptureRequest() {
   assert.equal(result.stored.userId, 101);
   assert.equal(result.stored.userAgent, 'Browser UA Test');
   assert.equal(result.notifications.length, 1);
-  assert.equal(result.notifications[0][0], 'AnyRouter 凭据已抓取');
+  assert.equal(result.notifications[0][0], 'AnyRouter 登录 Cookie 已抓取');
   assertNoSecrets(result, ['TOKEN_REQUEST_SECRET', 'SESSION_COOKIE_SECRET', 'SID_REQUEST_SECRET', 'WAF_SECRET']);
+}
+
+async function testCaptureArrayFormHeaders() {
+  const result = await runScript(captureSource, {
+    request: {
+      url: 'https://anyrouter.top/api/user/self',
+      headers: [
+        { field: 'authorization', value: 'Bearer ARRAY_TOKEN_SECRET' },
+        { field: 'cookie', value: 'acw_tc=ARRAY_WAF_SECRET; new_api_has_session=ARRAY_COOKIE_SECRET' },
+        { field: 'x-auth-session', value: 'ARRAY_SID_SECRET' },
+        { field: 'user-agent', value: 'Array Header Browser' },
+        { field: 'new-api-user', value: '101' }
+      ]
+    }
+  });
+  assert.equal(result.stored.accessToken, 'ARRAY_TOKEN_SECRET');
+  assert.equal(result.stored.sessionId, 'ARRAY_SID_SECRET');
+  assert.equal(result.stored.cookie, 'acw_tc=ARRAY_WAF_SECRET; new_api_has_session=ARRAY_COOKIE_SECRET');
+  assert.equal(result.notifications[0][0], 'AnyRouter 登录 Cookie 已抓取');
+  assertNoSecrets(result, ['ARRAY_TOKEN_SECRET', 'ARRAY_COOKIE_SECRET', 'ARRAY_SID_SECRET', 'ARRAY_WAF_SECRET']);
 }
 
 async function testCaptureIgnoresUnauthenticatedWafCookie() {
@@ -391,13 +411,37 @@ async function testCheckinRefresh401NeedsLogin() {
     expectAsync: true,
     store,
     responses: [
+      { status: 401, body: { success: false, code: 'AUTH_SESSION_EXPIRED', message: 'expired' } },
       { status: 401, body: { success: false, code: 'AUTH_SESSION_EXPIRED', message: 'expired' } }
     ]
   });
-  assert.equal(result.requests.length, 1);
+  assert.equal(result.requests.length, 2);
+  assert.equal(result.requests[0].request.headers['X-Auth-Session'], 'expired-sid');
+  assert.equal(result.requests[1].request.headers['X-Auth-Session'], undefined);
   assert.equal(result.notifications.at(-1)[0], 'AnyRouter 需要重新登录');
   assert.equal(result.doneCalls, 1);
   assertNoSecrets(result, ['EXPIRED_COOKIE_SECRET']);
+}
+
+async function testCheckinRefresh401RetriesWithoutSessionHeader() {
+  const store = makeStore({
+    anyrouter_auth_v1: { cookie: 'new_api_has_session=RETRY_COOKIE_SECRET', sessionId: 'stale-sid' }
+  });
+  const result = await runScript(checkinSource, {
+    expectAsync: true,
+    store,
+    responses: [
+      { status: 401, body: { success: false, code: 'AUTH_SESSION_EXPIRED', message: 'expired' } },
+      { body: authBundle('RETRY_TOKEN_SECRET', 'RETRY_NEW_SID') },
+      { body: checkinStatus(true) }
+    ]
+  });
+  assert.equal(result.requests.length, 3);
+  assert.equal(result.requests[0].request.headers['X-Auth-Session'], 'stale-sid');
+  assert.equal(result.requests[1].request.headers['X-Auth-Session'], undefined);
+  assert.equal(result.notifications.at(-1)[0], 'AnyRouter 今日已签到');
+  assert.equal(result.doneCalls, 1);
+  assertNoSecrets(result, ['RETRY_COOKIE_SECRET', 'RETRY_TOKEN_SECRET', 'RETRY_NEW_SID']);
 }
 
 async function testCheckinTransientRefreshFallsBackToValidToken() {
@@ -517,6 +561,7 @@ async function testCheckinRateLimit() {
 (async () => {
   const tests = [
     testCaptureRequest,
+    testCaptureArrayFormHeaders,
     testCaptureIgnoresUnauthenticatedWafCookie,
     testCaptureRefreshSuccess,
     testCaptureFailureDoesNotOverwrite,
@@ -526,6 +571,7 @@ async function testCheckinRateLimit() {
     testCheckinAlreadyCheckedDoesNotPost,
     testCheckinRaceAndSessionMismatchRetry,
     testCheckinRefresh401NeedsLogin,
+    testCheckinRefresh401RetriesWithoutSessionHeader,
     testCheckinTransientRefreshFallsBackToValidToken,
     testCheckinStatus404FallsBackToLegacyPath,
     testCheckinTurnstile,

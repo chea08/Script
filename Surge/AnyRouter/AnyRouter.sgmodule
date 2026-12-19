@@ -1,7 +1,7 @@
 #!name=AnyRouter 自动签到
 #!desc=打开 AnyRouter 网页时自动抓取登录凭据，每日定时刷新令牌并完成签到
 #!author=chea08
-#!version=1.0.0
+#!version=1.1.0
 #!homepage=https://github.com/chea08/Script/tree/main/Surge/AnyRouter
 #!category=签到
 
@@ -9,6 +9,6 @@
 hostname = %APPEND% anyrouter.top
 
 [Script]
-AnyRouter_Capture_Request = type=http-request,pattern=^https:\/\/anyrouter\.top\/api\/,requires-body=false,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_capture_surge.js
-AnyRouter_Capture_Refresh = type=http-response,pattern=^https:\/\/anyrouter\.top\/api\/user\/auth\/refresh(?:\?|$),requires-body=true,max-size=1048576,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_capture_surge.js
-AnyRouter_Daily_Checkin = type=cron,cronexp="0 9 * * *",script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_checkin_surge.js,timeout=120,wake-system=true
+AnyRouter_Capture_Request = type=http-request,pattern=^https:\/\/anyrouter\.top\/api\/,requires-body=false,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_capture_surge.js?v=1.1.0
+AnyRouter_Capture_Refresh = type=http-response,pattern=^https:\/\/anyrouter\.top\/api\/user\/auth\/refresh(?:\?|$),requires-body=true,max-size=1048576,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_capture_surge.js?v=1.1.0
+AnyRouter_Daily_Checkin = type=cron,cronexp="0 9 * * *",script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AnyRouter/anyrouter_checkin_surge.js?v=1.1.0,timeout=120,wake-system=true

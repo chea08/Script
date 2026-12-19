@@ -8,6 +8,7 @@
 (function () {
   'use strict';
 
+  var SCRIPT_VERSION = '1.1.0';
   var BASE_URL = 'https://anyrouter.top';
   var STORE_KEY = 'anyrouter_auth_v1';
   var SESSION_COOKIE = 'new_api_has_session';
@@ -486,6 +487,12 @@
           return;
         }
 
+        if (status === 401 && useSessionHeader) {
+          useSessionHeader = false;
+          attempt();
+          return;
+        }
+
         if (status === 401) {
           callback({ ok: false, kind: 'login_required', message: '登录会话已过期（HTTP 401）' });
           return;
@@ -767,7 +774,8 @@
     }
 
     if (!hasCookie(auth.cookie, SESSION_COOKIE) && !auth.sessionId) {
-      log('保存的 Cookie 中暂未发现登录会话标记，仍会尝试刷新一次');
+      needLogin('保存的 Cookie 中没有登录会话标记（new_api_has_session）');
+      return;
     }
 
     refreshToken(function (result) {
