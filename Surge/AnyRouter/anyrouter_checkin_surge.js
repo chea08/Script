@@ -1,22 +1,39 @@
-// AnyRouter automatic check-in for Surge cron scripts.
-// It reads credentials captured by anyrouter_capture_surge.js, refreshes the
-// short-lived access token with the browser session cookie, checks today's
-// status, and only sends the check-in POST when needed.
+// AnyRouter automatic check-in for Surge cron scripts (v2.0.0).
+// It reads credentials captured by anyrouter_capture_surge.js, transparently
+// solves Alibaba Cloud ESA WAF (acw_sc__v2) challenges, refreshes the
+// short-lived access token with the browser refresh cookie (with auto-cookie
+// disabled so Set-Cookie rotation is preserved), checks today's status, and
+// submits the check-in POST only when needed.
 //
 // Optional manual override (Surge "argument=" setting):
 //   token=YOUR_BEARER_TOKEN   or   cookie=YOUR_COOKIE_STRING
 (function () {
   'use strict';
 
-  var SCRIPT_VERSION = '1.1.0';
+  var SCRIPT_VERSION = '2.0.0';
   var BASE_URL = 'https://anyrouter.top';
   var STORE_KEY = 'anyrouter_auth_v1';
-  var SESSION_COOKIE = 'new_api_has_session';
+  var REFRESH_COOKIE = 'new_api_refresh';
+  var SESSION_MARKER_COOKIE = 'new_api_has_session';
+  var LEGACY_SESSION_COOKIE = 'session';
+  var COOKIE_ATTR_PATTERN = /^(?:path|domain|expires|max-age|samesite|priority|httponly|secure|partitioned)$/i;
+  var DEFAULT_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   var RACE_DELAYS = [80, 200, 500];
+  var MAX_WAF_RETRIES = 2;
+  var QUOTA_PER_UNIT = 500000;
+
+  var DEFAULT_WAF_POS = [
+    15, 35, 29, 24, 33, 16, 1, 38, 10, 9,
+    19, 31, 40, 27, 22, 23, 25, 13, 6, 11,
+    39, 18, 20, 8, 14, 21, 32, 26, 2, 30,
+    7, 4, 17, 5, 3, 28, 34, 37, 12, 36
+  ];
+  var DEFAULT_WAF_MASK = '3000176000856006061501533003690027800375';
 
   var finished = false;
   var auth = loadAuth();
   var manualToken = '';
+  var manualCookieOverride = false;
   var refreshCount = 0;
 
   function finish() {
@@ -94,6 +111,7 @@
 
     var normalized = {};
     normalized.accessToken = normalizeToken(value.accessToken || '');
+    normalized.tokenType = 'Bearer';
     normalized.accessExpiresAt = finitePositiveNumber(value.accessExpiresAt);
     normalized.sessionId = cleanHeaderValue(value.sessionId || '');
     normalized.sessionExpiresAt = finitePositiveNumber(value.sessionExpiresAt);
@@ -106,7 +124,9 @@
   }
 
   function saveAuth() {
+    if (manualToken || manualCookieOverride) return;
     try {
+      auth.scriptVersion = SCRIPT_VERSION;
       auth.updatedAt = Date.now();
       var result = $persistentStore.write(JSON.stringify(auth), STORE_KEY);
       if (result === false) log('无法把最新凭据写回 Surge 持久存储');
@@ -115,14 +135,41 @@
     }
   }
 
-  function hasCookie(cookie, name) {
-    if (typeof cookie !== 'string') return false;
-    var parts = cookie.replace(/[\r\n]+/g, '; ').split(';');
-    for (var i = 0; i < parts.length; i++) {
-      var eq = parts[i].indexOf('=');
-      if (eq > 0 && parts[i].slice(0, eq).trim() === name) return true;
+  function pushHeaderValue(target, value) {
+    if (Array.isArray(value)) {
+      value.forEach(function (entry) {
+        if (entry !== null && typeof entry !== 'undefined') target.push(String(entry));
+      });
+    } else if (value !== null && typeof value !== 'undefined') {
+      target.push(String(value));
     }
-    return false;
+  }
+
+  function headerValues(headers, name) {
+    var wanted = String(name).toLowerCase();
+    var values = [];
+    if (!headers || typeof headers !== 'object') return values;
+    if (Array.isArray(headers)) {
+      headers.forEach(function (item) {
+        if (!item) return;
+        if (Array.isArray(item) && item.length >= 2) {
+          if (String(item[0] || '').toLowerCase() === wanted) {
+            pushHeaderValue(values, item[1]);
+          }
+          return;
+        }
+        if (typeof item !== 'object') return;
+        var field = item.field || item.name || item.key;
+        if (String(field || '').toLowerCase() !== wanted) return;
+        pushHeaderValue(values, item.value);
+      });
+      return values;
+    }
+    Object.keys(headers).forEach(function (key) {
+      if (String(key).toLowerCase() !== wanted) return;
+      pushHeaderValue(values, headers[key]);
+    });
+    return values;
   }
 
   function parseCookieHeader(raw) {
@@ -135,10 +182,20 @@
       if (eq <= 0) return;
       var name = item.slice(0, eq).trim();
       var value = item.slice(eq + 1).trim();
-      if (!name || /[\s;,=]/.test(name)) return;
+      if (!name || /[\s;,=]/.test(name) || COOKIE_ATTR_PATTERN.test(name)) return;
       pairs.push({ name: name, value: value });
     });
     return pairs;
+  }
+
+  function hasCookie(cookie, name) {
+    return parseCookieHeader(cookie).some(function (pair) {
+      return pair.name === name && pair.value !== '';
+    });
+  }
+
+  function hasRefreshCookie(cookie) {
+    return hasCookie(cookie, REFRESH_COOKIE) || hasCookie(cookie, LEGACY_SESSION_COOKIE);
   }
 
   function isExpiredSetCookie(segment) {
@@ -146,7 +203,7 @@
     if (maxAge && Number(maxAge[1]) <= 0) return true;
     var expires = /(?:^|;)\s*expires\s*=\s*([^;]+)/i.exec(segment);
     if (expires) {
-      var timestamp = Date.parse(expires[1]);
+      var timestamp = Date.parse(expires[1].trim());
       if (!isNaN(timestamp) && timestamp <= Date.now()) return true;
     }
     return false;
@@ -160,8 +217,10 @@
     var matcher = /(?:^|,\s*)([!#$%&'*+\-.^_`|~0-9A-Za-z]+)=/g;
     var match;
     while ((match = matcher.exec(raw))) {
-      var nameIndex = match.index + match[0].lastIndexOf(match[1] + '=');
-      starts.push({ index: nameIndex, name: match[1] });
+      var name = match[1];
+      if (COOKIE_ATTR_PATTERN.test(name)) continue;
+      var nameIndex = match.index + match[0].lastIndexOf(name + '=');
+      starts.push({ index: nameIndex, name: name });
     }
     for (var i = 0; i < starts.length; i++) {
       var start = starts[i].index;
@@ -170,49 +229,16 @@
       var firstPart = segment.split(';')[0];
       var eq = firstPart.indexOf('=');
       if (eq <= 0) continue;
-      var name = firstPart.slice(0, eq).trim();
-      var value = firstPart.slice(eq + 1).trim();
+      var cookieName = firstPart.slice(0, eq).trim();
+      var cookieValue = firstPart.slice(eq + 1).trim();
+      if (!cookieName || COOKIE_ATTR_PATTERN.test(cookieName)) continue;
       changes.push({
-        name: name,
-        value: value,
-        deleted: value === '' || isExpiredSetCookie(segment)
+        name: cookieName,
+        value: cookieValue,
+        deleted: cookieValue === '' || isExpiredSetCookie(segment)
       });
     }
     return changes;
-  }
-
-  function headerValues(headers, name) {
-    var wanted = String(name).toLowerCase();
-    var values = [];
-    if (!headers || typeof headers !== 'object') return values;
-    if (Array.isArray(headers)) {
-      headers.forEach(function (item) {
-        if (!item || typeof item !== 'object') return;
-        var field = item.field || item.name || item.key;
-        if (String(field || '').toLowerCase() !== wanted) return;
-        var value = item.value;
-        if (Array.isArray(value)) {
-          value.forEach(function (entry) {
-            if (entry !== null && typeof entry !== 'undefined') values.push(String(entry));
-          });
-        } else if (value !== null && typeof value !== 'undefined') {
-          values.push(String(value));
-        }
-      });
-      return values;
-    }
-    Object.keys(headers).forEach(function (key) {
-      if (String(key).toLowerCase() !== wanted) return;
-      var value = headers[key];
-      if (Array.isArray(value)) {
-        value.forEach(function (item) {
-          if (item !== null && typeof item !== 'undefined') values.push(String(item));
-        });
-      } else if (value !== null && typeof value !== 'undefined') {
-        values.push(String(value));
-      }
-    });
-    return values;
   }
 
   function mergeCookieChanges(existingCookie, changes) {
@@ -222,7 +248,7 @@
       indexByName[pair.name] = index;
     });
     changes.forEach(function (change) {
-      if (!change || !change.name || /[\s;,=]/.test(change.name)) return;
+      if (!change || !change.name || /[\s;,=]/.test(change.name) || COOKIE_ATTR_PATTERN.test(change.name)) return;
       var knownIndex = Object.prototype.hasOwnProperty.call(indexByName, change.name)
         ? indexByName[change.name]
         : -1;
@@ -245,13 +271,109 @@
     }).join('; ');
   }
 
-  function mergeResponseCookies(existingCookie, responseHeaders) {
+  function mergeResponseCookies(existingCookie, responseHeaders, extraChanges) {
     var changes = [];
     headerValues(responseHeaders, 'set-cookie').forEach(function (raw) {
       changes = changes.concat(parseSetCookieHeader(raw));
     });
+    if (Array.isArray(extraChanges) && extraChanges.length) {
+      changes = changes.concat(extraChanges);
+    }
+    if (!changes.length) return existingCookie;
     return mergeCookieChanges(existingCookie, changes);
   }
+
+  function cookieHeaderForPath(cookie, path) {
+    var pairs = parseCookieHeader(cookie);
+    if (!pairs.length) return '';
+    var isAuthPath = /^\/api\/user\/auth(?:\/|\?|$)/i.test(path || '');
+    return pairs.filter(function (pair) {
+      if (pair.name === REFRESH_COOKIE && !isAuthPath) return false;
+      return true;
+    }).map(function (pair) {
+      return pair.name + '=' + pair.value;
+    }).join('; ');
+  }
+
+  // --- Alibaba Cloud ESA / Tengine WAF (acw_sc__v2) solver ---
+
+  function decodeCustomBase64(input) {
+    var alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=';
+    var out = '';
+    for (var q = 0, r = 0, s, t = 0; (s = input.charAt(t++)); ) {
+      s = alphabet.indexOf(s);
+      if (~s) {
+        r = q % 4 ? r * 64 + s : s;
+        if (q++ % 4) out += String.fromCharCode(255 & (r >> (-2 * q & 6)));
+      }
+    }
+    return out;
+  }
+
+  function extractWafPosList(html, expectedLen) {
+    var match = /\[((?:0x[0-9a-fA-F]+|\d+)(?:\s*,\s*(?:0x[0-9a-fA-F]+|\d+)){15,127})\]/.exec(html);
+    if (!match) return null;
+    var rawItems = match[1].split(',');
+    if (rawItems.length !== expectedLen) return null;
+    var nums = [];
+    var seen = {};
+    for (var i = 0; i < rawItems.length; i++) {
+      var n = parseInt(rawItems[i].trim(), 0);
+      if (!isFinite(n) || n < 1 || n > expectedLen || seen[n]) return null;
+      seen[n] = true;
+      nums.push(n);
+    }
+    return nums;
+  }
+
+  function extractWafMask(html, arg1) {
+    var arrMatch = /\[((?:['"][A-Za-z0-9+/=_-]+['"]\s*,\s*){5,}['"][A-Za-z0-9+/=_-]+['"])\]/.exec(html);
+    if (arrMatch) {
+      var items = arrMatch[1].match(/['"][^'"]+['"]/g) || [];
+      for (var i = 0; i < items.length; i++) {
+        var raw = items[i].slice(1, -1);
+        if (/^[0-9a-fA-F]{40}$/.test(raw) && raw.toLowerCase() !== arg1.toLowerCase()) {
+          return raw;
+        }
+        var decoded = decodeCustomBase64(raw);
+        if (/^[0-9a-fA-F]{40}$/.test(decoded) && decoded.toLowerCase() !== arg1.toLowerCase()) {
+          return decoded;
+        }
+      }
+    }
+    return DEFAULT_WAF_MASK;
+  }
+
+  function solveWafChallenge(body) {
+    if (typeof body !== 'string' || !body) return '';
+    var argMatch = /var\s+arg1\s*=\s*['"]([0-9a-fA-F]{16,128})['"]/.exec(body);
+    if (!argMatch) return '';
+    var arg1 = argMatch[1];
+    var posList = extractWafPosList(body, arg1.length);
+    if (!posList) {
+      if (arg1.length !== DEFAULT_WAF_POS.length) return '';
+      posList = DEFAULT_WAF_POS;
+    }
+    var mask = extractWafMask(body, arg1);
+    var rearranged = [];
+    for (var x = 0; x < arg1.length; x++) {
+      var ch = arg1.charAt(x);
+      for (var z = 0; z < posList.length; z++) {
+        if (posList[z] === x + 1) rearranged[z] = ch;
+      }
+    }
+    var unmasked = rearranged.join('');
+    if (unmasked.length !== arg1.length) return '';
+    var result = '';
+    for (var i = 0; i < unmasked.length && i < mask.length; i += 2) {
+      var hex = (parseInt(unmasked.slice(i, i + 2), 16) ^ parseInt(mask.slice(i, i + 2), 16)).toString(16);
+      if (hex.length === 1) hex = '0' + hex;
+      result += hex;
+    }
+    return result;
+  }
+
+  // --- Logging redaction ---
 
   function redact(message) {
     var text = String(message || '').replace(/[\r\n]+/g, ' ').trim();
@@ -274,65 +396,135 @@
     return redact(value);
   }
 
-  function baseHeaders() {
+  // --- Unified HTTP layer (with auto-cookie: false & transparent WAF solver) ---
+
+  function buildHeaders(path, extraHeaders) {
     var headers = {
       Accept: 'application/json, text/plain, */*',
       Origin: BASE_URL,
       Referer: BASE_URL + '/profile',
-      'Cache-Control': 'no-cache, no-store'
+      'Cache-Control': 'no-cache, no-store',
+      'User-Agent': auth.userAgent || DEFAULT_USER_AGENT
     };
-    if (auth.userAgent) headers['User-Agent'] = auth.userAgent;
+    if (extraHeaders && typeof extraHeaders === 'object') {
+      Object.keys(extraHeaders).forEach(function (key) {
+        if (extraHeaders[key]) headers[key] = extraHeaders[key];
+      });
+    }
+    var cookieHeader = cookieHeaderForPath(auth.cookie, path);
+    if (cookieHeader) headers.Cookie = cookieHeader;
     return headers;
   }
 
-  function apiHeaders(token) {
-    var headers = baseHeaders();
-    if (token) headers.Authorization = 'Bearer ' + token;
-    if (auth.cookie) headers.Cookie = auth.cookie;
-    return headers;
+  function parseJsonSafe(body) {
+    if (body && typeof body === 'object') return body;
+    if (typeof body !== 'string' || !body.trim()) return null;
+    try {
+      return JSON.parse(body);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function sendRequest(method, path, extraHeaders, callback) {
+    var wafAttempts = 0;
+
+    function dispatch() {
+      var called = false;
+      var options = {
+        url: BASE_URL + path,
+        headers: buildHeaders(path, extraHeaders),
+        'auto-cookie': false
+      };
+
+      function complete(error, response, body) {
+        if (called) return;
+        called = true;
+
+        var status = response && typeof response.status !== 'undefined' ? Number(response.status) || 0 : 0;
+        var respHeaders = response && response.headers ? response.headers : {};
+
+        if (error) {
+          callback({
+            error: responseErrorMessage(error),
+            status: status,
+            json: null,
+            hasBody: false,
+            wafFailed: false,
+            headers: respHeaders
+          });
+          return;
+        }
+
+        var parsed = parseJsonSafe(body);
+
+        // Detect Alibaba Cloud ESA / Tengine JS WAF challenge and solve transparently.
+        if (!parsed && typeof body === 'string') {
+          var acwScV2 = solveWafChallenge(body);
+          if (acwScV2) {
+            var updatedCookie = mergeResponseCookies(auth.cookie, respHeaders, [
+              { name: 'acw_sc__v2', value: acwScV2, deleted: false }
+            ]);
+            if (updatedCookie !== auth.cookie) {
+              auth.cookie = updatedCookie;
+              saveAuth();
+            }
+            if (wafAttempts < MAX_WAF_RETRIES) {
+              wafAttempts += 1;
+              log('检测到站点安全验证（WAF），正在自动计算并重试（第 ' + wafAttempts + ' 次）');
+              dispatch();
+              return;
+            }
+            callback({
+              error: '',
+              status: status,
+              json: null,
+              hasBody: true,
+              wafFailed: true,
+              headers: respHeaders
+            });
+            return;
+          }
+        }
+
+        // Persist any Set-Cookie returned by normal responses (WAF or auth cookie rotation).
+        var mergedCookie = mergeResponseCookies(auth.cookie, respHeaders);
+        if (mergedCookie !== auth.cookie) {
+          auth.cookie = mergedCookie;
+          saveAuth();
+        }
+
+        callback({
+          error: '',
+          status: status,
+          json: parsed,
+          hasBody: typeof body === 'string' ? body.trim().length > 0 : Boolean(body),
+          wafFailed: false,
+          headers: respHeaders
+        });
+      }
+
+      try {
+        if (String(method).toUpperCase() === 'POST') {
+          $httpClient.post(options, complete);
+        } else {
+          $httpClient.get(options, complete);
+        }
+      } catch (e) {
+        complete(e, null, null);
+      }
+    }
+
+    dispatch();
   }
 
   function requestJson(method, path, token, callback) {
-    var called = false;
-    function complete(error, response, body) {
-      if (called) return;
-      called = true;
-      var status = 0;
-      if (response && typeof response.status !== 'undefined') status = Number(response.status) || 0;
-      var parsed = null;
-      if (body && typeof body === 'object') {
-        parsed = body;
-      } else if (typeof body === 'string' && body.trim()) {
-        try {
-          parsed = JSON.parse(body);
-        } catch (e) {
-          parsed = null;
-        }
-      }
-      callback({
-        error: responseErrorMessage(error),
-        status: status,
-        json: parsed,
-        hasBody: typeof body === 'string' ? body.trim().length > 0 : Boolean(body),
-        headers: response && response.headers ? response.headers : {}
-      });
-    }
-
-    var options = {
-      url: BASE_URL + path,
-      headers: apiHeaders(token)
-    };
-
-    try {
-      if (String(method).toUpperCase() === 'POST') {
-        $httpClient.post(options, complete);
-      } else {
-        $httpClient.get(options, complete);
-      }
-    } catch (e) {
-      complete(e, null, null);
-    }
+    var extra = {};
+    if (token) extra.Authorization = 'Bearer ' + token;
+    sendRequest(method, path, extra, callback);
   }
+
+  // --- Response classification & formatting ---
 
   function messageFrom(result) {
     if (!result || !result.json || typeof result.json !== 'object') return '';
@@ -362,27 +554,6 @@
     return /(?:turnstile|captcha|人机验证|安全验证|请完成.*验证)/i.test(message || '');
   }
 
-  function isStatusAlready(json) {
-    if (!json || typeof json !== 'object') return false;
-    var data = json.data;
-    if (!data || typeof data !== 'object') return false;
-    if (data.checked_in_today === true || data.checkedInToday === true) return true;
-    var stats = data.stats && typeof data.stats === 'object' ? data.stats : data;
-    if (stats.checked_in_today === true || stats.checkedInToday === true) return true;
-    if (isAlreadyMessage(json.message || json.msg || '')) return true;
-    var records = Array.isArray(stats.records) ? stats.records : [];
-    var today = shanghaiDateParts().date;
-    return records.some(function (record) {
-      return record && (record.checkin_date === today || record.date === today);
-    });
-  }
-
-  function isStatusDisabled(json) {
-    if (!json || typeof json !== 'object') return false;
-    if (json.data && json.data.enabled === false) return true;
-    return isDisabledMessage(json.message || json.msg || '');
-  }
-
   function pad2(number) {
     return number < 10 ? '0' + number : String(number);
   }
@@ -395,15 +566,54 @@
     return { month: year + '-' + month, date: year + '-' + month + '-' + day };
   }
 
+  function formatQuota(quota) {
+    var num = Number(quota);
+    if (!isFinite(num) || num <= 0) return '';
+    var usd = num / QUOTA_PER_UNIT;
+    return '$' + (usd >= 0.01 ? usd.toFixed(2) : usd.toFixed(4));
+  }
+
+  function todayRecordFromStatus(json) {
+    if (!json || typeof json !== 'object' || !json.data || typeof json.data !== 'object') return null;
+    var stats = json.data.stats && typeof json.data.stats === 'object' ? json.data.stats : json.data;
+    var records = Array.isArray(stats.records) ? stats.records : [];
+    var today = shanghaiDateParts().date;
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (rec && (rec.checkin_date === today || rec.date === today)) return rec;
+    }
+    return null;
+  }
+
+  function isStatusAlready(json) {
+    if (!json || typeof json !== 'object') return false;
+    var data = json.data;
+    if (!data || typeof data !== 'object') return false;
+    if (data.checked_in_today === true || data.checkedInToday === true) return true;
+    var stats = data.stats && typeof data.stats === 'object' ? data.stats : data;
+    if (stats.checked_in_today === true || stats.checkedInToday === true) return true;
+    if (isAlreadyMessage(json.message || json.msg || '')) return true;
+    return Boolean(todayRecordFromStatus(json));
+  }
+
+  function isStatusDisabled(json) {
+    if (!json || typeof json !== 'object') return false;
+    if (json.data && json.data.enabled === false) return true;
+    return isDisabledMessage(json.message || json.msg || '');
+  }
+
   function isStoredTokenUsable() {
     if (!auth.accessToken) return false;
     if (!auth.accessExpiresAt) return true;
     return auth.accessExpiresAt > Math.floor(Date.now() / 1000) + 15;
   }
 
-  function saveRefreshResult(payload, responseHeaders) {
+  // --- Token refresh ---
+
+  function saveRefreshResult(payload) {
     var data = payload && payload.data && typeof payload.data === 'object' ? payload.data : {};
-    auth.accessToken = normalizeToken(data.access_token || '');
+    var token = normalizeToken(data.access_token || '');
+    if (token) auth.accessToken = token;
     auth.accessExpiresAt = finitePositiveNumber(data.access_expires_at) || auth.accessExpiresAt;
     if (data.session && typeof data.session === 'object') {
       var sid = cleanHeaderValue(data.session.sid || '');
@@ -414,16 +624,20 @@
     if (data.user && typeof data.user === 'object') {
       var userId = Number(data.user.id);
       if (isFinite(userId) && userId > 0 && Math.floor(userId) === userId) auth.userId = userId;
-      if (typeof data.user.username === 'string' && data.user.username.trim()) auth.username = data.user.username.trim();
+      if (typeof data.user.username === 'string' && data.user.username.trim()) {
+        auth.username = data.user.username.trim();
+      }
     }
-    var rotatedCookie = mergeResponseCookies(auth.cookie, responseHeaders || {});
-    if (rotatedCookie) auth.cookie = rotatedCookie;
     saveAuth();
   }
 
   function refreshToken(callback) {
-    if (!auth.cookie) {
-      callback({ ok: false, kind: 'login_required', message: '没有保存的登录 Cookie' });
+    if (!hasRefreshCookie(auth.cookie)) {
+      callback({
+        ok: false,
+        kind: 'login_required',
+        message: '保存的 Cookie 中缺少长期刷新凭据（new_api_refresh）'
+      });
       return;
     }
 
@@ -431,39 +645,33 @@
     var useSessionHeader = Boolean(auth.sessionId);
 
     function attempt() {
-      var headers = baseHeaders();
-      headers.Cookie = auth.cookie;
-      if (useSessionHeader && auth.sessionId) headers['X-Auth-Session'] = auth.sessionId;
+      var extraHeaders = {};
+      if (useSessionHeader && auth.sessionId) {
+        extraHeaders['X-Auth-Session'] = auth.sessionId;
+      }
 
-      var options = {
-        url: BASE_URL + '/api/user/auth/refresh',
-        headers: headers
-      };
-
-      var completed = false;
-      function handle(error, response, body) {
-        if (completed) return;
-        completed = true;
-        if (error) {
+      sendRequest('POST', '/api/user/auth/refresh', extraHeaders, function (result) {
+        if (result.error) {
           callback({
             ok: false,
             kind: 'transient',
-            message: '刷新令牌时网络请求失败：' + responseErrorMessage(error)
+            message: '刷新令牌时网络请求失败：' + result.error
           });
           return;
         }
 
-        var status = response && typeof response.status !== 'undefined' ? Number(response.status) || 0 : 0;
-        var payload = null;
-        if (body && typeof body === 'object') payload = body;
-        else if (typeof body === 'string' && body.trim()) {
-          try {
-            payload = JSON.parse(body);
-          } catch (e) {
-            payload = null;
-          }
+        if (result.wafFailed) {
+          callback({
+            ok: false,
+            kind: 'transient',
+            message: '刷新令牌时站点安全验证（WAF）未通过（HTTP ' + result.status + '）'
+          });
+          return;
         }
-        var code = payload && payload.code !== null && typeof payload.code !== 'undefined' ? String(payload.code) : '';
+
+        var status = result.status;
+        var payload = result.json;
+        var code = resultCode(result);
 
         if (status === 409 && code === 'AUTH_SESSION_MISMATCH' && useSessionHeader) {
           useSessionHeader = false;
@@ -494,14 +702,18 @@
         }
 
         if (status === 401) {
-          callback({ ok: false, kind: 'login_required', message: '登录会话已过期（HTTP 401）' });
+          callback({
+            ok: false,
+            kind: 'login_required',
+            message: '登录会话已过期（HTTP 401）'
+          });
           return;
         }
 
         var validPayload = payload && payload.success === true && payload.data &&
           typeof payload.data.access_token === 'string' && normalizeToken(payload.data.access_token);
         if (status >= 200 && status < 300 && validPayload) {
-          saveRefreshResult(payload, response && response.headers ? response.headers : {});
+          saveRefreshResult(payload);
           callback({ ok: true, token: auth.accessToken });
           return;
         }
@@ -524,28 +736,34 @@
           return;
         }
 
+        if (!payload) {
+          callback({
+            ok: false,
+            kind: 'failed',
+            message: '刷新令牌接口返回了非 JSON 内容（HTTP ' + status + '），可能触发了站点验证'
+          });
+          return;
+        }
+
         callback({
           ok: false,
           kind: 'failed',
-          message: '刷新令牌失败（HTTP ' + status + (code ? '，' + code : '') + '）'
+          message: messageFrom(result) || ('刷新令牌失败（HTTP ' + status + (code ? '，' + code : '') + '）')
         });
-      }
-
-      try {
-        $httpClient.post(options, handle);
-      } catch (e) {
-        handle(e, null, null);
-      }
+      });
     }
 
     attempt();
   }
 
+  // --- Terminal outcomes ---
+
   function needLogin(detail) {
-    log('需要重新登录：' + detail);
+    var safeDetail = redact(detail || '');
+    log('需要重新登录：' + safeDetail);
     notify(
       'AnyRouter 需要重新登录',
-      '请在浏览器打开 https://anyrouter.top/profile 登录或刷新页面，脚本会自动抓取新凭据。' + (detail ? '（' + detail + '）' : '')
+      '请在浏览器打开 https://anyrouter.top/profile 登录或完整刷新页面，脚本会自动抓取新凭据。' + (safeDetail ? '（' + safeDetail + '）' : '')
     );
     finish();
   }
@@ -572,22 +790,33 @@
     finish();
   }
 
-  function stopAlreadyCheckedIn(detail) {
-    var message = detail && detail !== 'success' ? detail : '今日已签到，无需重复提交。';
+  function stopAlreadyCheckedIn(detail, quotaAwarded) {
+    var reward = formatQuota(quotaAwarded);
+    var message = detail && detail !== 'success'
+      ? detail
+      : ('今日已签到' + (reward ? '（已获得 ' + reward + '）' : '') + '，无需重复提交。');
     log('今日已签到，未重复提交');
     notify('AnyRouter 今日已签到', message);
     finish();
   }
 
-  function stopSuccess(detail) {
-    var message = detail && detail !== 'success' ? detail : '签到成功。';
-    log('签到成功');
+  function stopSuccess(detail, quotaAwarded) {
+    var reward = formatQuota(quotaAwarded);
+    var message;
+    if (detail && detail !== 'success') {
+      message = reward && detail.indexOf(reward) === -1 ? detail + '（获得 ' + reward + '）' : detail;
+    } else {
+      message = reward ? ('签到成功，本次获得 ' + reward + ' 额度。') : '签到成功。';
+    }
+    log('签到成功' + (reward ? '（获得 ' + reward + '）' : ''));
     notify('AnyRouter 签到成功', message);
     finish();
   }
 
+  // --- Check-in workflow ---
+
   function reauthenticateAndRetry(canRetry, retry) {
-    if (!canRetry || manualToken || !auth.cookie || refreshCount >= 1) {
+    if (!canRetry || manualToken || !hasRefreshCookie(auth.cookie) || refreshCount >= 1) {
       needLogin('API 返回登录失效');
       return;
     }
@@ -608,6 +837,14 @@
     var paths = ['/api/user/checkin', '/api/user/sign_in'];
     var path = paths[pathIndex];
     requestJson('POST', path, token, function (result) {
+      if (result.error) {
+        stopWithFailure('提交签到时网络请求失败：' + result.error);
+        return;
+      }
+      if (result.wafFailed) {
+        stopWithFailure('提交签到时站点安全验证（WAF）未通过（HTTP ' + result.status + '），请稍后再试。');
+        return;
+      }
       if (result.status === 401) {
         reauthenticateAndRetry(canReauth, retryAfterReauth);
         return;
@@ -628,12 +865,12 @@
         stopWithDisabled();
         return;
       }
-      if (data && (data.checked_in_today === true || data.already_checked_in === true || data.checkedInToday === true)) {
-        stopAlreadyCheckedIn(message);
+      if (data && data.already_checked_in === true) {
+        stopAlreadyCheckedIn(message, data.quota_awarded);
         return;
       }
       if (isAlreadyMessage(message)) {
-        stopAlreadyCheckedIn(message);
+        stopAlreadyCheckedIn(message, data && data.quota_awarded);
         return;
       }
       if (isLoginFailureText(message)) {
@@ -641,8 +878,25 @@
         return;
       }
 
-      if (result.status >= 200 && result.status < 300 && result.json && result.json.success === true) {
-        stopSuccess(message);
+      if (!result.json) {
+        if (result.status === 429) {
+          stopWithFailure('请求过于频繁（HTTP 429），请稍后再试。');
+          return;
+        }
+        if (result.status >= 500) {
+          stopWithFailure('服务器暂时不可用（HTTP ' + result.status + '），请稍后再试。');
+          return;
+        }
+        stopWithFailure('签到接口返回了非 JSON 内容（HTTP ' + result.status + '），可能触发了站点验证。');
+        return;
+      }
+
+      if (result.status >= 200 && result.status < 300 && result.json.success === true) {
+        stopSuccess(message, data && data.quota_awarded);
+        return;
+      }
+      if (data && (data.checked_in_today === true || data.checkedInToday === true)) {
+        stopAlreadyCheckedIn(message, data.quota_awarded);
         return;
       }
       if (result.status === 429) {
@@ -651,10 +905,6 @@
       }
       if (result.status >= 500) {
         stopWithFailure('服务器暂时不可用（HTTP ' + result.status + '），请稍后再试。');
-        return;
-      }
-      if (!result.json) {
-        stopWithFailure('签到接口返回了非 JSON 内容（HTTP ' + result.status + '），可能触发了站点验证。');
         return;
       }
       stopWithFailure(message || ('签到未成功（HTTP ' + result.status + '）'));
@@ -668,18 +918,20 @@
     };
 
     requestJson('GET', '/api/user/checkin?month=' + encodeURIComponent(month), token, function (statusResult) {
+      if (statusResult.error) {
+        stopWithFailure('查询签到状态失败：' + statusResult.error);
+        return;
+      }
+      if (statusResult.wafFailed) {
+        stopWithFailure('查询签到状态时站点安全验证（WAF）未通过（HTTP ' + statusResult.status + '），请稍后再试。');
+        return;
+      }
       if (statusResult.status === 401) {
         reauthenticateAndRetry(canReauth, retryAfterReauth);
         return;
       }
-
       if (statusResult.status === 404) {
         submitCheckin(token, canReauth, 0, retryAfterReauth);
-        return;
-      }
-
-      if (statusResult.error) {
-        stopWithFailure('查询签到状态失败：' + statusResult.error);
         return;
       }
 
@@ -693,7 +945,8 @@
         return;
       }
       if (isStatusAlready(statusResult.json)) {
-        stopAlreadyCheckedIn(statusMessage);
+        var todayRec = todayRecordFromStatus(statusResult.json);
+        stopAlreadyCheckedIn(statusMessage, todayRec && todayRec.quota_awarded);
         return;
       }
       if (isLoginFailureText(statusMessage)) {
@@ -701,8 +954,21 @@
         return;
       }
 
+      if (!statusResult.json) {
+        if (statusResult.status === 429) {
+          stopWithFailure('查询签到状态过于频繁（HTTP 429），请稍后再试。');
+          return;
+        }
+        if (statusResult.status >= 500) {
+          stopWithFailure('查询签到状态时服务器暂时不可用（HTTP ' + statusResult.status + '），请稍后再试。');
+          return;
+        }
+        stopWithFailure('签到状态接口返回了非 JSON 内容（HTTP ' + statusResult.status + '），可能触发了站点验证。');
+        return;
+      }
+
       if (statusResult.status >= 200 && statusResult.status < 300) {
-        if (statusResult.json && statusResult.json.success === true) {
+        if (statusResult.json.success === true) {
           submitCheckin(token, canReauth, 0, retryAfterReauth);
           return;
         }
@@ -718,10 +984,6 @@
         stopWithFailure('查询签到状态时服务器暂时不可用（HTTP ' + statusResult.status + '），请稍后再试。');
         return;
       }
-      if (!statusResult.json) {
-        stopWithFailure('签到状态接口返回了非 JSON 内容（HTTP ' + statusResult.status + '），可能触发了站点验证。');
-        return;
-      }
       stopWithFailure(statusMessage || ('无法读取签到状态（HTTP ' + statusResult.status + '）'));
     });
   }
@@ -733,6 +995,7 @@
       auth.accessToken = manualToken;
       auth.accessExpiresAt = 0;
     } else if (override.cookie) {
+      manualCookieOverride = true;
       auth.cookie = override.cookie;
       auth.accessToken = '';
       auth.accessExpiresAt = 0;
@@ -743,7 +1006,7 @@
       log('尚未抓到登录凭据');
       notify(
         'AnyRouter 尚未抓到登录凭据',
-        '请先在浏览器打开 https://anyrouter.top/profile 并登录或刷新页面，Surge 会自动保存凭据。'
+        '请先在浏览器打开 https://anyrouter.top/profile 并登录或完整刷新页面，Surge 会自动保存凭据。'
       );
       finish();
       return;
@@ -754,7 +1017,7 @@
         needLogin('没有可用的访问令牌');
         return;
       }
-      runCheckinWithToken(token, !manualToken && Boolean(auth.cookie));
+      runCheckinWithToken(token, !manualToken && hasRefreshCookie(auth.cookie));
     };
 
     if (manualToken) {
@@ -762,19 +1025,17 @@
       return;
     }
 
-    if (!auth.cookie) {
+    if (!hasRefreshCookie(auth.cookie)) {
       if (isStoredTokenUsable()) {
+        log('当前缺少长期刷新 Cookie（new_api_refresh），先尝试使用尚未过期的访问令牌；请随后完整刷新个人资料页以抓全凭据');
         proceedWithToken(auth.accessToken);
+      } else if (auth.cookie && hasCookie(auth.cookie, SESSION_MARKER_COOKIE)) {
+        needLogin('保存的 Cookie 中只有会话标记，缺少长期刷新 Cookie（new_api_refresh）');
       } else if (auth.accessToken) {
-        needLogin('访问令牌已过期且没有保存的登录 Cookie');
+        needLogin('访问令牌已过期且没有保存的刷新 Cookie');
       } else {
-        needLogin('没有保存的登录 Cookie');
+        needLogin('没有保存的刷新 Cookie');
       }
-      return;
-    }
-
-    if (!hasCookie(auth.cookie, SESSION_COOKIE) && !auth.sessionId) {
-      needLogin('保存的 Cookie 中没有登录会话标记（new_api_has_session）');
       return;
     }
 
