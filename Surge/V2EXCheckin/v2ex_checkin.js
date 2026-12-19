@@ -1,9 +1,9 @@
 /**
  * @name         V2EX 签到（多账号）
  * @author       凉心
- * @version      2.1.0
- * @description  每日自动签到，支持多账号；直接抓取请求 Cookie，适配 iOS / 新版 V2EX
- * @timestamp    2026-12-19
+ * @version      2.2.0
+ * @description  访问 V2EX 页面触发自动签到，支持多账号；直接抓取请求 Cookie，适配 iOS / 新版 V2EX
+ * @timestamp    2026-12-20
  */
 
 const STORE_KEY = "v2ex_accounts";
@@ -589,7 +589,7 @@ function rawGet(url, cookie, referer) {
                 "User-Agent": USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
-                "Referer": referer || originOf(url) + "/mission/daily"
+                "Referer": referer || originOf(url) + "/"
             },
             timeout: 12,
             "auto-cookie": false,
@@ -615,7 +615,7 @@ function rawGet(url, cookie, referer) {
 
 async function sessionGet(session, url, referer) {
     let currentUrl = url;
-    let currentReferer = referer || originOf(url) + "/mission/daily";
+    let currentReferer = referer || originOf(url) + "/";
 
     for (let hop = 0; hop < 6; hop++) {
         const response = await rawGet(currentUrl, session.cookie, currentReferer);
@@ -702,7 +702,9 @@ function isAlreadyClaimed(html) {
     return /每日登录奖励已领取/.test(text)
         || /每日登录奖励[\s\S]{0,120}(?:已经|已)[\s\S]{0,12}领取/.test(text)
         || /已领取每日登录奖励/.test(text)
-        || /今日.{0,12}已.{0,4}(?:签到|领取)/.test(text)
+        || /今日.{0,12}已.{0,6}(?:签到|领取)/.test(text)
+        || /今天.{0,12}已.{0,6}(?:签到|领取)/.test(text)
+        || /(?:每日登录奖励|登录奖励)[\s\S]{0,120}?(?:已签到|已领取|已经领取)/.test(text)
         || /Daily\s+login\s+reward[\s\S]{0,120}?(?:claimed|received)/i.test(text)
         || /already\s+(?:claimed|received)[^<]{0,80}daily\s+login\s+reward/i.test(text);
 }
@@ -745,11 +747,33 @@ function formatBalance(html) {
     return result;
 }
 
-async function fetchBalance(session) {
+function responseSucceeded(response) {
+    const status = Number(response && response.status || 0);
+    return status >= 200 && status < 400;
+}
+
+function looksLikeLoggedInPage(html) {
+    const text = String(html || "");
+    if (extractLoginUsername(text)) return true;
+
+    const header = extractHeaderArea(text);
+    if (/\/(?:signout|logout)\b|(?:Sign\s*out|Log\s*out|退出登录|登出)/i.test(header)) return true;
+
+    const hasAccountNav = /\/(?:notifications|settings|balance|mission\/daily)\b/i.test(header);
+    const hasSignin = /href\s*=\s*["'][^"']*\/(?:signin|login)(?:[?"'#])/i.test(header)
+        || /(?:Sign\s*in|Log\s*in|登录)/i.test(header);
+    return hasAccountNav && !hasSignin;
+}
+
+async function fetchBalance(session, referer) {
     try {
         const baseUrl = session.baseUrl || BASE_URL;
-        const response = await sessionGet(session, baseUrl + "/balance", baseUrl + "/mission/daily");
-        if (pageNeedsLogin(response) || response.status < 200 || response.status >= 400) {
+        const response = await sessionGet(
+            session,
+            baseUrl + "/balance",
+            referer || baseUrl + "/"
+        );
+        if (pageNeedsLogin(response) || !responseSucceeded(response)) {
             return "";
         }
         return response.body || "";
@@ -757,6 +781,36 @@ async function fetchBalance(session) {
         log("获取余额失败: " + errorMessage(e));
         return "";
     }
+}
+
+function expiredMessage() {
+    return "Cookie 已失效，请重新登录并打开 V2EX 页面";
+}
+
+function signedInMessage(label, days, reward, balance, claimed) {
+    if (claimed) {
+        return {
+            label: label,
+            message: "今日已签到 | 已访问 V2EX"
+                + (days ? " | 连续 " + days + " 天" : "")
+                + (balance ? " | 余额 " + balance : "")
+        };
+    }
+    if (reward) {
+        return {
+            label: label,
+            message: "签到成功 | 已访问 V2EX 自动签到"
+                + (days ? " | 连续 " + days + " 天" : "")
+                + " | 奖励 " + reward + " 铜币"
+                + (balance ? " | 余额 " + balance : "")
+        };
+    }
+    return {
+        label: label,
+        message: "已访问 V2EX | 自动签到已触发"
+            + (days ? " | 连续 " + days + " 天" : "")
+            + (balance ? " | 余额 " + balance : "")
+    };
 }
 
 async function checkAccount(account, index) {
@@ -768,30 +822,31 @@ async function checkAccount(account, index) {
         previousCookies: [account.cookie]
     };
     let label = accountLabel(account, index);
-    let daily = null;
+    let home = null;
     let session = null;
     let lastFailure = "";
     let sawLoginPage = false;
 
+    // 访问 V2EX 页面本身会触发自动签到；同时用首页登录态验证 Cookie。
     // 兼容 www / edge 两个域名，优先使用当前 V2EX 登录入口 edge.v2ex.com。
     for (let i = 0; i < SITE_URLS.length; i++) {
         const baseUrl = SITE_URLS[i];
         const probe = { cookie: account.cookie };
         try {
-            const response = await sessionGet(
-                probe,
-                baseUrl + "/mission/daily",
-                baseUrl + "/mission/daily"
-            );
+            const response = await sessionGet(probe, baseUrl + "/", baseUrl + "/");
             if (pageNeedsLogin(response)) {
                 sawLoginPage = true;
                 continue;
             }
-            if (response.status < 200 || response.status >= 400) {
+            if (!responseSucceeded(response)) {
                 lastFailure = "HTTP " + (response.status || "?");
                 continue;
             }
-            daily = response;
+            if (!looksLikeLoggedInPage(response.body || "")) {
+                lastFailure = "未检测到登录状态";
+                continue;
+            }
+            home = response;
             session = {
                 baseUrl: baseUrl,
                 cookie: probe.cookie,
@@ -804,9 +859,9 @@ async function checkAccount(account, index) {
         }
     }
 
-    if (!session || !daily) {
+    if (!session || !home) {
         if (sawLoginPage) {
-            return { label: label, message: "Cookie 已失效，请重新登录并打开个人主页" };
+            return { label: label, message: expiredMessage() };
         }
         return { label: label, message: "签到失败 | " + (lastFailure || "无法访问 V2EX") };
     }
@@ -821,8 +876,8 @@ async function checkAccount(account, index) {
     };
     persistSessionState(state, session.cookie);
 
-    const dailyHtml = daily.body || "";
-    const loginUsername = extractLoginUsername(dailyHtml);
+    const homeHtml = home.body || "";
+    const loginUsername = extractLoginUsername(homeHtml);
     if (loginUsername) {
         state.username = loginUsername;
         label = loginUsername;
@@ -831,54 +886,90 @@ async function checkAccount(account, index) {
     }
 
     try {
-        let days = parseDays(dailyHtml);
-        const once = parseOnce(dailyHtml);
+        let days = parseDays(homeHtml);
+        let reward = extractReward(homeHtml);
+        let claimed = isAlreadyClaimed(homeHtml);
 
-        if (once) {
-            const redeem = await sessionGet(
-                session,
-                session.baseUrl + "/mission/daily/redeem?once=" + encodeURIComponent(once),
-                session.baseUrl + "/mission/daily"
-            );
+        // 旧版 /mission/daily + once 兑换流程仅在站点仍提供时作为兼容回退。
+        if (!reward && !claimed) {
+            try {
+                const daily = await sessionGet(
+                    session,
+                    session.baseUrl + "/mission/daily",
+                    session.baseUrl + "/"
+                );
+                if (pageNeedsLogin(daily)) {
+                    return { label: label, message: expiredMessage() };
+                }
+                if (responseSucceeded(daily)) {
+                    const dailyHtml = daily.body || "";
+                    days = parseDays(dailyHtml) || days;
+                    reward = extractReward(dailyHtml) || reward;
+                    claimed = isAlreadyClaimed(dailyHtml) || claimed;
+                    const once = parseOnce(dailyHtml);
 
-            if (pageNeedsLogin(redeem)) {
-                return { label: label, message: "Cookie 已失效，请重新登录并打开个人主页" };
-            }
-            if (redeem.status < 200 || redeem.status >= 400) {
-                return { label: label, message: "签到失败 | HTTP " + (redeem.status || "?") };
-            }
+                    if (once) {
+                        const redeem = await sessionGet(
+                            session,
+                            session.baseUrl + "/mission/daily/redeem?once=" + encodeURIComponent(once),
+                            session.baseUrl + "/mission/daily"
+                        );
+                        if (pageNeedsLogin(redeem)) {
+                            return { label: label, message: expiredMessage() };
+                        }
+                        if (!responseSucceeded(redeem)) {
+                            lastFailure = "领取接口 HTTP " + (redeem.status || "?");
+                            log("旧签到兑换失败，继续确认访问签到结果: " + lastFailure);
+                        } else {
+                            const after = await sessionGet(
+                                session,
+                                session.baseUrl + "/mission/daily",
+                                session.baseUrl + "/mission/daily"
+                            );
+                            if (pageNeedsLogin(after)) {
+                                return { label: label, message: expiredMessage() };
+                            }
+                            if (responseSucceeded(after)) {
+                                days = parseDays(after.body || "") || days;
+                                reward = extractReward(redeem.body || "")
+                                    || extractReward(after.body || "")
+                                    || reward;
+                                claimed = isAlreadyClaimed(after.body || "") || claimed;
+                            } else {
+                                reward = extractReward(redeem.body || "") || reward;
+                            }
 
-            const after = await sessionGet(
-                session,
-                session.baseUrl + "/mission/daily",
-                session.baseUrl + "/mission/daily"
-            );
-            if (pageNeedsLogin(after)) {
-                return { label: label, message: "Cookie 已失效，请重新登录并打开个人主页" };
+                            let balance = "";
+                            if (!reward) {
+                                const balanceHtml = await fetchBalance(session, session.baseUrl + "/");
+                                balance = formatBalance(balanceHtml);
+                                reward = extractReward(balanceHtml);
+                                if (!days) days = parseDays(balanceHtml);
+                            }
+                            return {
+                                label: label,
+                                message: "签到成功 | 连续 " + (days || "?") + " 天"
+                                    + (reward ? " | 奖励 " + reward + " 铜币" : "")
+                                    + (balance ? " | 余额 " + balance : "")
+                            };
+                        }
+                    }
+                } else {
+                    log("旧签到页不可用: HTTP " + (daily.status || "?"));
+                }
+            } catch (e) {
+                log("旧签到页兼容检查失败: " + errorMessage(e));
             }
-            days = parseDays(after.body || "") || days;
-
-            let reward = extractReward(redeem.body || "") || extractReward(after.body || "");
-            if (!reward) {
-                const balanceHtml = await fetchBalance(session);
-                reward = extractReward(balanceHtml);
-            }
-            return {
-                label: label,
-                message: "签到成功 | 连续 " + (days || "?") + " 天" + (reward ? " | 奖励 " + reward + " 铜币" : "")
-            };
         }
 
-        if (isAlreadyClaimed(dailyHtml)) {
-            const balanceHtml = await fetchBalance(session);
-            const balance = formatBalance(balanceHtml);
-            return {
-                label: label,
-                message: "今日已签到 | 连续 " + (days || "?") + " 天" + (balance ? " | 余额 " + balance : "")
-            };
-        }
+        // 首页访问已触发自动签到；再查余额和奖励记录确认结果。
+        const balanceHtml = await fetchBalance(session, session.baseUrl + "/");
+        const balance = formatBalance(balanceHtml);
+        if (!reward) reward = extractReward(balanceHtml);
+        if (!days) days = parseDays(balanceHtml);
+        if (isAlreadyClaimed(balanceHtml)) claimed = true;
 
-        return { label: label, message: "签到失败 | 未找到 once" };
+        return signedInMessage(label, days, reward, balance, claimed);
     } catch (e) {
         return { label: label, message: "脚本异常 | " + errorMessage(e) };
     }
@@ -894,7 +985,7 @@ async function handleCron() {
     }
 
     if (!accounts.length) {
-        notify("未获取到 Cookie", "请先登录 V2EX，并分别打开每个账号的个人主页");
+        notify("未获取到 Cookie", "请先登录 V2EX，并分别打开每个账号的 V2EX 页面");
         return;
     }
 

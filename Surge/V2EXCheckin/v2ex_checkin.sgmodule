@@ -1,8 +1,8 @@
 #!name=V2EX签到
-#!desc=每日领取铜币奖励\n支持多账号：登录后分别打开 V2EX 页面即可自动保存 Cookie\n首次使用请登录并打开 V2EX 页面
+#!desc=访问 V2EX 页面即自动签到（无独立签到页面或按钮）\nCron 定时主动访问页面触发签到，并核对余额与奖励记录\n支持多账号：登录后分别打开 V2EX 页面即可自动保存 Cookie
 #!author=凉心
 #!category=凉心Tools
-#!date=2026-12-19
+#!date=2026-12-20
 #!arguments=CronExp:10 0 * * *
 #!arguments-desc=CronExp:签到时间（Cron 表达式）
 
