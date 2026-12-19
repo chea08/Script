@@ -93,10 +93,10 @@ https://raw.githubusercontent.com/chea08/Script/main/Surge/AgentRouter/AgentRout
 | `VERIFY` | `true` | 签到成功后是否核验今日日志 |
 | `NOTIFY` | `always` | `always` 每次通知；`change` 有新签到成功或失败时通知；`fail` 仅失败时通知 |
 | `SHOW_COOKIE` | `false` | 是否在通知正文中显示 Cookie（签到通知与 Cookie 抓取通知均受此控制），仅排查问题时开启 |
-| `MAIN_POLICY` | `♥️网速超快` | `agentrouter.org` 使用的策略或策略组 |
+| `MAIN_POLICY` | `Proxy` | `agentrouter.org` 使用的策略或策略组 |
 | `BACKUP_POLICY` | `DIRECT` | `air-outer.com` 使用的策略或策略组 |
 
-`MAIN_POLICY` 和 `BACKUP_POLICY` 必须填写当前 Surge 配置中已经存在的策略或策略组。模块不能新建策略；如果配置里没有默认的 `♥️网速超快`，请把它改成自己的代理策略名称或 `DIRECT`，否则模块可能无法加载。
+`MAIN_POLICY` 和 `BACKUP_POLICY` 必须填写当前 Surge 配置中已经存在的策略或策略组。模块不能新建策略；如果你的配置没有 `Proxy`，请在模块参数中改成已有的代理策略名称或 `DIRECT`。
 
 模块参数使用固定顺序的文本格式传递，密码中可以包含引号、反斜杠、逗号、`&`、`%` 和 `+`。请保持模块中的参数顺序不变。
 
