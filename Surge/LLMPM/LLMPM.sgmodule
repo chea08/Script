@@ -1,0 +1,14 @@
+#!name=南梁 API 自动签到
+#!desc=打开南梁 API（api.llm.pm）网页时自动抓取登录凭据（含刷新 Cookie），每日定时自动刷新令牌并完成签到
+#!author=chea08
+#!version=1.0.0
+#!homepage=https://github.com/chea08/Script/tree/main/Surge/LLMPM
+#!category=签到
+
+[MITM]
+hostname = %APPEND% api.llm.pm
+
+[Script]
+LLMPM_Capture_Request = type=http-request,pattern=^https:\/\/api\.llm\.pm\/api\/,requires-body=false,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/LLMPM/llmpm_capture_surge.js?v=1.0.0
+LLMPM_Capture_Refresh = type=http-response,pattern=^https:\/\/api\.llm\.pm\/api\/(?:user\/auth\/refresh|user\/login(?:\/[^/?#]+)?|user\/passkey\/login(?:\/[^/?#]+)?|oauth\/[^/?#]+)(?:\?|$),requires-body=true,max-size=1048576,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/LLMPM/llmpm_capture_surge.js?v=1.0.0
+LLMPM_Daily_Checkin = type=cron,cronexp="0 9 * * *",script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/LLMPM/llmpm_checkin_surge.js?v=1.0.0,timeout=120,wake-system=true
