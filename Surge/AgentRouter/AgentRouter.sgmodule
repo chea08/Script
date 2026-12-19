@@ -1,0 +1,15 @@
+#!name=AgentRouter 自动签到
+#!desc=AgentRouter 多账号自动签到：支持手动运行和每日 08:05 定时运行，包含额度查询、签到日志核验和通知。
+#!author=𝗽𝗮𝗻𝗱𝗮𝕏（Egern 原版）；chea08（Surge 移植）
+#!version=1.0.1
+#!homepage=https://github.com/chea08/Script/tree/main/Surge/AgentRouter
+#!arguments=ACCOUNT_1,PASSWORD_1,ALIAS_1:主号,ACCOUNT_2,PASSWORD_2,ALIAS_2:备用号,BASE_URL:https://agentrouter.org,REQUEST_TIMEOUT:20,VERIFY:true,NOTIFY:always,SHOW_COOKIE:false,MAIN_POLICY:♥️网速超快,BACKUP_POLICY:DIRECT
+#!arguments-desc=ACCOUNT_1/PASSWORD_1 必填，ACCOUNT_2/PASSWORD_2 可选；ALIAS 为通知别名；VERIFY 核验今日签到日志；NOTIFY 取 always/change/fail；SHOW_COOKIE 在通知中显示 Cookie；MAIN_POLICY/BACKUP_POLICY 为主站/备用站策略（须为当前配置中已有的策略或策略组）。
+
+[Rule]
+DOMAIN-SUFFIX,agentrouter.org,{{{MAIN_POLICY}}}
+DOMAIN-SUFFIX,air-outer.com,{{{BACKUP_POLICY}}}
+
+[Script]
+AgentRouter 手动签到 = type=generic,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AgentRouter/AgentRouter.js,timeout=180,argument="ACCOUNT_1={{{ACCOUNT_1}}}|PASSWORD_1={{{PASSWORD_1}}}|ALIAS_1={{{ALIAS_1}}}|ACCOUNT_2={{{ACCOUNT_2}}}|PASSWORD_2={{{PASSWORD_2}}}|ALIAS_2={{{ALIAS_2}}}|BASE_URL={{{BASE_URL}}}|REQUEST_TIMEOUT={{{REQUEST_TIMEOUT}}}|VERIFY={{{VERIFY}}}|NOTIFY={{{NOTIFY}}}|SHOW_COOKIE={{{SHOW_COOKIE}}}"
+AgentRouter 每日签到 = type=cron,cronexp="5 8 * * *",script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/AgentRouter/AgentRouter.js,timeout=180,wake-system=true,argument="ACCOUNT_1={{{ACCOUNT_1}}}|PASSWORD_1={{{PASSWORD_1}}}|ALIAS_1={{{ALIAS_1}}}|ACCOUNT_2={{{ACCOUNT_2}}}|PASSWORD_2={{{PASSWORD_2}}}|ALIAS_2={{{ALIAS_2}}}|BASE_URL={{{BASE_URL}}}|REQUEST_TIMEOUT={{{REQUEST_TIMEOUT}}}|VERIFY={{{VERIFY}}}|NOTIFY={{{NOTIFY}}}|SHOW_COOKIE={{{SHOW_COOKIE}}}"
