@@ -1,7 +1,7 @@
 /**
  * @name         V2EX 签到（多账号）
  * @author       凉心
- * @version      2.0.0
+ * @version      2.0.1
  * @description  每日自动签到，支持多账号
  * @timestamp    2026-12-19
  */
@@ -384,7 +384,7 @@ function extractHeaderArea(html) {
 }
 
 function lastMemberLink(text) {
-    const re = /href\s*=\s*["'](?:https?:\/\/www\.v2ex\.com)?\/member\/([^"'\/?#]+)/ig;
+    const re = /href\s*=\s*["'](?:https?:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/member\/([^"'\/?#]+)/ig;
     let match;
     let username = "";
     while ((match = re.exec(text)) !== null) {
@@ -420,7 +420,7 @@ function extractProfileUid(html) {
 }
 
 function isSigninLocation(location) {
-    return /^(?:https?:\/\/(?:www\.)?v2ex\.com)?\/(?:signin|login)(?:[\/?#]|$)/i.test(String(location || "").trim());
+    return /^(?:https?:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/(?:signin|login)(?:[\/?#]|$)/i.test(String(location || "").trim());
 }
 
 function pageNeedsLogin(response) {
@@ -517,7 +517,7 @@ function resolveUrl(baseUrl, location) {
 }
 
 function isV2exUrl(url) {
-    return /^https?:\/\/(?:www\.)?v2ex\.com(?:\/|$)/i.test(String(url || ""));
+    return /^https?:\/\/(?:(?:www|edge)\.)?v2ex\.com(?:\/|$)/i.test(String(url || ""));
 }
 
 function rawGet(url, cookie, referer) {

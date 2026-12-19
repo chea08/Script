@@ -2,7 +2,7 @@
 
 由 Egern 版 `AgentRouter.yaml` 和 `AgentRouter.js` 移植的 Surge 模块与脚本，支持：
 
-- 两个账号的登录签到、额度查询和今日签到日志核验
+- 一个或两个账号的登录签到、额度查询和今日签到日志核验（第二个账号可留空）
 - 抓取浏览器经过 Surge 访问 AgentRouter 时请求头中的 Cookie（需启用 MITM）
 - 通过通知一键复制最近抓取的 Cookie，也可手动运行脚本查看
 - 签到 Cookie 通过 `$persistentStore` 持久化，键名为 `agentrouter_<账号>`
@@ -20,7 +20,7 @@
 https://raw.githubusercontent.com/chea08/Script/main/Surge/AgentRouter/AgentRouter.sgmodule
 ```
 
-安装后启用 **AgentRouter 自动签到**，再打开该模块的「编辑参数」，填写 `ACCOUNT_1` 和 `PASSWORD_1`。第二个账号、通知方式和策略等参数可按需调整。
+安装后启用 **AgentRouter 自动签到**，再打开该模块的「编辑参数」，只需填写 `ACCOUNT_1` 和 `PASSWORD_1` 即可使用。`ACCOUNT_2` 和 `PASSWORD_2` 默认值为“可选”，保持默认值即可跳过第二个账号；如需双账号，再同时填写这两项。通知方式和策略等参数可按需调整。
 
 模块内的脚本地址已经指向本仓库的 raw 文件，安装模块后无需另外下载或放置 JavaScript 文件：
 
@@ -85,8 +85,8 @@ https://raw.githubusercontent.com/chea08/Script/main/Surge/AgentRouter/AgentRout
 | `ACCOUNT_1` | 空 | 第一个账号，必填 |
 | `PASSWORD_1` | 空 | 第一个账号的密码，必填 |
 | `ALIAS_1` | `主号` | 第一个账号在通知中的显示名 |
-| `ACCOUNT_2` | 空 | 第二个账号，可选 |
-| `PASSWORD_2` | 空 | 第二个账号的密码，可选 |
+| `ACCOUNT_2` | `可选` | 第二个账号，可选；保持默认值跳过 |
+| `PASSWORD_2` | `可选` | 第二个账号的密码，可选；保持默认值跳过 |
 | `ALIAS_2` | `备用号` | 第二个账号在通知中的显示名 |
 | `BASE_URL` | `https://agentrouter.org` | 站点地址，末尾不要带 `/api` |
 | `REQUEST_TIMEOUT` | `20` | 单次请求超时，单位：秒 |

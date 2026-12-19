@@ -2,7 +2,7 @@
 // 手动运行：模块中的“AgentRouter 手动签到”（type=generic）
 // 定时运行：模块中的“AgentRouter 每日签到”（type=cron，每日 08:05）
 
-var VERSION = "v1.0.1-surge";
+var VERSION = "v1.0.2-surge";
 var DEFAULT_BASE_URL = "https://agentrouter.org";
 var QUOTA_PER_DOLLAR = 500000;
 var UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
@@ -107,11 +107,16 @@ function isUnresolvedPlaceholder(value) {
   return /^\{\{\{[A-Za-z0-9_]+\}\}\}$/.test(String(value || "").trim());
 }
 
+function isOptionalAccountDefault(value) {
+  return String(value || "").trim() === "可选";
+}
+
 function accounts(env) {
   var out = [];
   for (var i = 1; i <= 2; i++) {
     var rawUser = env["ACCOUNT_" + i];
     var rawPass = env["PASSWORD_" + i];
+    if (i > 1 && isOptionalAccountDefault(rawUser) && isOptionalAccountDefault(rawPass)) continue;
     var username = isUnresolvedPlaceholder(rawUser) ? "" : String(rawUser || "").trim();
     var password = isUnresolvedPlaceholder(rawPass) ? "" : String(rawPass || "");
     var alias = env["ALIAS_" + i];
