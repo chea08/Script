@@ -1,14 +1,15 @@
 /**
  * @name         V2EX 签到（多账号）
  * @author       凉心
- * @version      2.0.1
- * @description  每日自动签到，支持多账号
+ * @version      2.1.0
+ * @description  每日自动签到，支持多账号；直接抓取请求 Cookie，适配 iOS / 新版 V2EX
  * @timestamp    2026-12-19
  */
 
 const STORE_KEY = "v2ex_accounts";
 const LEGACY_KEY = "v2ex_cookie";
 const SCRIPT_VERSION = 2;
+const SITE_URLS = ["https://edge.v2ex.com", "https://www.v2ex.com"];
 const BASE_URL = "https://www.v2ex.com";
 const USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
@@ -343,6 +344,7 @@ function upsertAccount(candidate) {
             account: created,
             isNew: true,
             changed: true,
+            authChanged: true,
             total: accounts.length
         };
     }
@@ -350,6 +352,7 @@ function upsertAccount(candidate) {
     const primaryIndex = matchIndexes[0];
     const existing = accounts[primaryIndex];
     const previousCookie = existing.cookie;
+    const previousAuth = authFingerprint(previousCookie);
 
     existing.uid = candidate.uid || existing.uid;
     existing.username = candidate.username || existing.username;
@@ -368,6 +371,7 @@ function upsertAccount(candidate) {
         account: existing,
         isNew: false,
         changed: existing.cookie !== previousCookie,
+        authChanged: previousAuth !== authFingerprint(existing.cookie),
         total: accounts.length
     };
 }
@@ -379,8 +383,20 @@ function extractTargetUsername(url) {
 
 function extractHeaderArea(html) {
     const text = String(html || "");
-    const match = text.match(/<header\b[\s\S]*?<\/header>/i);
-    return match ? match[0] : text.slice(0, 30000);
+    const legacyHeader = text.match(/<header\b[\s\S]*?<\/header>/i);
+    if (legacyHeader) return legacyHeader[0];
+
+    const topMatch = text.match(/<div\b[^>]*\bid=["']Top["'][^>]*>/i);
+    if (topMatch && typeof topMatch.index === "number") {
+        const afterTop = text.slice(topMatch.index);
+        const wrapperMatch = afterTop.match(/<div\b[^>]*\bid=["']Wrapper["'][^>]*>/i);
+        if (wrapperMatch && typeof wrapperMatch.index === "number" && wrapperMatch.index > 0) {
+            return afterTop.slice(0, wrapperMatch.index);
+        }
+        return afterTop.slice(0, 20000);
+    }
+
+    return text.slice(0, 30000);
 }
 
 function lastMemberLink(text) {
@@ -395,12 +411,21 @@ function lastMemberLink(text) {
 
 function extractLoginUsername(html) {
     const area = extractHeaderArea(html);
-    const signoutIndex = area.search(/\/signout\b/i);
-    const hasSignoutText = /(?:登出|退出登录|Sign\s*out|Log\s*out)/i.test(area);
-    if (signoutIndex < 0 && !hasSignoutText) return "";
+    const signoutMatch = area.match(/\/signout\b|(?:Sign\s*out|Log\s*out|退出登录|登出)/i);
+    const hasAccountNav = /\/(?:notifications|settings|balance|mission\/daily)\b/i.test(area);
+    const hasSignin = /\/signin\b|(?:Sign\s*in|Log\s*in|登录)/i.test(area);
 
-    const beforeSignout = signoutIndex >= 0 ? area.slice(0, signoutIndex) : area;
-    return lastMemberLink(beforeSignout) || lastMemberLink(area);
+    if (signoutMatch && typeof signoutMatch.index === "number") {
+        const beforeSignout = area.slice(0, signoutMatch.index);
+        return lastMemberLink(beforeSignout) || lastMemberLink(area);
+    }
+
+    // 新版 V2EX 顶部导航不一定包含 /signout，但登录后会显示通知/设置等入口。
+    if (hasAccountNav && !hasSignin) {
+        return lastMemberLink(area);
+    }
+
+    return "";
 }
 
 function extractProfileUid(html) {
@@ -410,7 +435,8 @@ function extractProfileUid(html) {
         /<img\b[^>]*\bdata-uid=["'](\d+)["'][^>]*\bclass=["'][^"']*\bavatar\b[^"']*["'][^>]*>/i,
         /\bclass=["'][^"']*\bavatar\b[^"']*["'][^>]*\bdata-uid=["'](\d+)["']/i,
         /\bdata-uid=["'](\d+)["'][^>]*\bclass=["'][^"']*\bavatar\b/i,
-        /\bdata-uid=["'](\d+)["']/i
+        /\bdata-uid=["'](\d+)["']/i,
+        /"identifier"\s*:\s*"(\d+)"/i
     ];
     for (let i = 0; i < patterns.length; i++) {
         const match = text.match(patterns[i]);
@@ -433,85 +459,119 @@ function pageNeedsLogin(response) {
     if (!html) return false;
     if (extractLoginUsername(html)) return false;
 
-    if (/需要先登录|请先登录|Sign\s+in\s+to\s+continue|Please\s+sign\s+in/i.test(html)) return true;
+    if (/需要先登录|请先登录|You\s+need\s+to\s+sign\s+in|Sign\s+in\s+to\s+continue|Please\s+sign\s+in/i.test(html)) return true;
     if (/<form\b[^>]*\baction=["']\/signin\b/i.test(html)) return true;
     if (/<title>[^<]*(?:登录|Sign\s*In|Log\s*In)[^<]*<\/title>/i.test(html)) return true;
 
     const header = extractHeaderArea(html);
-    if (/href=["']\/(?:signin|login)(?:[?"'])/i.test(header) && !/\/signout\b/i.test(header)) return true;
+    const hasSigninLink = /href=["'](?:https?:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/(?:signin|login)(?:[?"'?#])/i.test(header);
+    if (hasSigninLink && !/(?:\/signout\b|Sign\s*out|Log\s*out|退出登录|登出)/i.test(header)) return true;
     return false;
 }
 
+function normalizeCookieHeader(cookieHeader) {
+    return stringifyCookiePairs(parseCookiePairs(cookieHeader));
+}
+
+function saveCapturedCookie(cookieHeader, extra) {
+    const cookie = normalizeCookieHeader(cookieHeader);
+    if (!cookie) return null;
+
+    const a2 = getCookieValue(cookie, "A2");
+    if (!a2) {
+        log("未检测到 A2 登录 Cookie，跳过保存");
+        return null;
+    }
+
+    const meta = extra || {};
+    const result = upsertAccount({
+        id: makeAccountId(meta.uid || "", meta.username || "", cookie),
+        uid: meta.uid || "",
+        username: meta.username || "",
+        cookie: cookie,
+        previousCookies: meta.previousCookies || []
+    });
+    $persistentStore.write(cookie, LEGACY_KEY);
+
+    const username = result.account && result.account.username ? result.account.username : "";
+    const label = username || ("账号 " + result.total);
+    if (result.isNew) {
+        notify("Cookie 已保存", (username ? "已添加账号 " + username : "已添加账号") + "（共 " + result.total + " 个）");
+        log("新增账号: " + label);
+    } else if (result.authChanged) {
+        notify("Cookie 已更新", label + "（共 " + result.total + " 个）");
+        log("已更新登录 Cookie: " + label);
+    } else if (result.changed) {
+        log("已更新账号 Cookie: " + label);
+    }
+    return result;
+}
+
+function isCapturePage(url) {
+    return /^https?:\/\/(?:(?:www|edge)\.)?v2ex\.com\/(?:$|[?#]|(?:member|mission|balance|notifications|settings|t|go|recent|changes|all)(?:\/|[?#]|$))/i.test(String(url || ""));
+}
+
+function handleRequestCapture() {
+    const cookie = normalizeCookieHeader(getRequestCookie($request && $request.headers || {}));
+    if (!cookie) return;
+
+    if (!getCookieValue(cookie, "A2")) {
+        if (isCapturePage($request && $request.url)) {
+            log("未检测到 A2 登录 Cookie，请确认已在 V2EX 登录");
+        }
+        return;
+    }
+
+    // 避免页面静态资源请求反复写入同一份 Cookie。
+    const lastCookie = normalizeCookieHeader($persistentStore.read(LEGACY_KEY) || "");
+    const hasAccountStore = !!$persistentStore.read(STORE_KEY);
+    if (hasAccountStore && lastCookie && lastCookie === cookie) return;
+
+    saveCapturedCookie(cookie);
+}
+
+// 兼容旧版 http-response 模块；新版模块应使用 http-request。
 function handleResponseCapture() {
     const requestHeaders = $request && $request.headers || {};
     const responseHeaders = $response && $response.headers || {};
     const requestCookie = getRequestCookie(requestHeaders);
-    if (!requestCookie) return;
-
     const mergedCookie = mergeCookie(requestCookie, getSetCookies(responseHeaders));
     const body = $response && typeof $response.body === "string" ? $response.body : "";
-    if (!body) return;
 
-    if (pageNeedsLogin({
+    if (!getCookieValue(mergedCookie, "A2")) return;
+
+    let uid = "";
+    let username = "";
+    if (body && !pageNeedsLogin({
         status: $response && $response.status,
         headers: responseHeaders,
         body: body
     })) {
-        return;
+        const loginUsername = extractLoginUsername(body);
+        const targetUsername = extractTargetUsername($request && $request.url);
+        if (loginUsername && targetUsername && loginUsername.toLowerCase() === targetUsername.toLowerCase()) {
+            username = loginUsername;
+            uid = extractProfileUid(body);
+        }
     }
 
-    const loginUsername = extractLoginUsername(body);
-    const targetUsername = extractTargetUsername($request && $request.url);
-    if (!loginUsername || !targetUsername) return;
-
-    if (loginUsername.toLowerCase() !== targetUsername.toLowerCase()) {
-        log("跳过非当前账号的个人主页: " + targetUsername);
-        return;
-    }
-
-    const uid = extractProfileUid(body);
-    const result = upsertAccount({
-        id: makeAccountId(uid, loginUsername, mergedCookie),
+    saveCapturedCookie(mergedCookie, {
         uid: uid,
-        username: loginUsername,
-        cookie: mergedCookie,
-        previousCookies: [requestCookie]
+        username: username,
+        previousCookies: requestCookie ? [requestCookie] : []
     });
-
-    if (result.isNew) {
-        notify("已添加账号", loginUsername + "（共 " + result.total + " 个）");
-        log("新增账号: " + loginUsername + ", uid=" + (uid || "?"));
-    } else if (result.changed) {
-        log("已更新账号 Cookie: " + loginUsername);
-    }
 }
 
-// 兼容尚未更新模块的旧版 http-request 抓取方式。
-function handleLegacyRequestCapture() {
-    const cookie = getRequestCookie($request && $request.headers || {});
-    const targetUsername = extractTargetUsername($request && $request.url);
-    if (!cookie || !targetUsername) return;
-
-    const result = upsertAccount({
-        id: makeAccountId("", targetUsername, cookie),
-        uid: "",
-        username: targetUsername,
-        cookie: cookie,
-        previousCookies: []
-    });
-
-    if (result.isNew) {
-        notify("已添加账号", targetUsername + "（共 " + result.total + " 个）");
-    } else if (result.changed) {
-        log("已更新账号 Cookie: " + targetUsername);
-    }
+function originOf(url) {
+    const match = String(url || "").match(/^https?:\/\/[^\/?#]+/i);
+    return match ? match[0] : BASE_URL;
 }
 
 function resolveUrl(baseUrl, location) {
     const target = String(location || "").trim();
     if (/^https?:\/\//i.test(target)) return target;
     if (target.indexOf("//") === 0) return "https:" + target;
-    if (target.charAt(0) === "/") return BASE_URL + target;
+    if (target.charAt(0) === "/") return originOf(baseUrl) + target;
     const cleanBase = baseUrl.replace(/[?#].*$/, "");
     return cleanBase.replace(/\/[^\/]*$/, "/") + target;
 }
@@ -529,7 +589,7 @@ function rawGet(url, cookie, referer) {
                 "User-Agent": USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
-                "Referer": referer || BASE_URL + "/mission/daily"
+                "Referer": referer || originOf(url) + "/mission/daily"
             },
             timeout: 12,
             "auto-cookie": false,
@@ -555,7 +615,7 @@ function rawGet(url, cookie, referer) {
 
 async function sessionGet(session, url, referer) {
     let currentUrl = url;
-    let currentReferer = referer || BASE_URL + "/mission/daily";
+    let currentReferer = referer || originOf(url) + "/mission/daily";
 
     for (let hop = 0; hop < 6; hop++) {
         const response = await rawGet(currentUrl, session.cookie, currentReferer);
@@ -591,6 +651,10 @@ function accountLabel(account, index) {
 }
 
 function persistSessionState(state, cookie) {
+    if (!getCookieValue(cookie, "A2")) {
+        log("续期后的 Cookie 不含 A2，跳过保存");
+        return;
+    }
     state.cookie = cookie;
     const result = upsertAccount({
         id: state.id,
@@ -628,15 +692,16 @@ function parseDays(html) {
 
 function parseOnce(html) {
     const text = String(html || "");
-    const match = text.match(/\/mission\/daily\/redeem\?once=([0-9A-Za-z_-]+)/i)
-        || text.match(/redeem\?once=([0-9A-Za-z_-]+)/i);
-    return match ? match[1] : "";
+    const match = text.match(/\/mission\/daily\/redeem\?once=([^"'&<>\s]+)/i)
+        || text.match(/redeem\?once=([^"'&<>\s]+)/i);
+    return match ? decodeSafe(match[1]) : "";
 }
 
 function isAlreadyClaimed(html) {
     const text = String(html || "");
     return /每日登录奖励已领取/.test(text)
-        || /每日登录奖励[\s\S]{0,120}已领取/.test(text)
+        || /每日登录奖励[\s\S]{0,120}(?:已经|已)[\s\S]{0,12}领取/.test(text)
+        || /已领取每日登录奖励/.test(text)
         || /今日.{0,12}已.{0,4}(?:签到|领取)/.test(text)
         || /Daily\s+login\s+reward[\s\S]{0,120}?(?:claimed|received)/i.test(text)
         || /already\s+(?:claimed|received)[^<]{0,80}daily\s+login\s+reward/i.test(text);
@@ -645,11 +710,11 @@ function isAlreadyClaimed(html) {
 function extractReward(html) {
     const text = String(html || "");
     const patterns = [
-        /已成功领取每日登录奖励[\s\S]{0,200}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
-        /每日登录奖励[\s\S]{0,200}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
-        /领取[^<]{0,120}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
-        /Daily\s+login\s+reward[\s\S]{0,200}?([+-]?\s*\d+)\s*(?:bronze|copper)/i,
-        /([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币[\s\S]{0,100}?每日登录奖励/
+        /已?成功领取每日登录奖励[\s\S]{0,500}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
+        /每日登录奖励[\s\S]{0,500}?([+-]\s*\d+)\s*(?:枚|个)?\s*铜币/,
+        /领取[^<]{0,200}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
+        /Daily\s+login\s+reward[\s\S]{0,500}?([+-]?\s*\d+)\s*(?:bronze|copper)/i,
+        /([+-]\s*\d+)\s*(?:枚|个)?\s*铜币[\s\S]{0,200}?每日登录奖励/
     ];
     for (let i = 0; i < patterns.length; i++) {
         const match = text.match(patterns[i]);
@@ -660,15 +725,14 @@ function extractReward(html) {
 
 function formatBalance(html) {
     const text = String(html || "");
-    const areaMatch = text.match(/balance_area[\s\S]*?<\/div>/i)
-        || text.match(/<div[^>]*class=["'][^"']*balance[^"']*["'][\s\S]*?<\/div>/i);
-    const area = areaMatch ? areaMatch[0] : text;
+    const areaIndex = text.search(/class=["'][^"']*\bbalance_area\b/i);
+    const area = areaIndex >= 0 ? text.slice(areaIndex, areaIndex + 4000) : text;
 
     function getAmount(symbol) {
-        const before = new RegExp("([0-9]+(?:\\.[0-9]+)?)\\s*<img[^>]*alt=[\"']?" + symbol + "[\"']?", "i");
-        const after = new RegExp("<img[^>]*alt=[\"']?" + symbol + "[\"']?[^>]*>\\s*([0-9]+(?:\\.[0-9]+)?)", "i");
+        const before = new RegExp("([0-9][0-9,]*(?:\\.[0-9]+)?)\\s*<img[^>]*alt=[\"']?" + symbol + "[\"']?", "i");
+        const after = new RegExp("<img[^>]*alt=[\"']?" + symbol + "[\"']?[^>]*>\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)", "i");
         const match = area.match(before) || area.match(after);
-        return match ? match[1] : "";
+        return match ? match[1].replace(/,/g, "") : "";
     }
 
     let result = "";
@@ -683,7 +747,8 @@ function formatBalance(html) {
 
 async function fetchBalance(session) {
     try {
-        const response = await sessionGet(session, BASE_URL + "/balance", BASE_URL + "/mission/daily");
+        const baseUrl = session.baseUrl || BASE_URL;
+        const response = await sessionGet(session, baseUrl + "/balance", baseUrl + "/mission/daily");
         if (pageNeedsLogin(response) || response.status < 200 || response.status >= 400) {
             return "";
         }
@@ -703,47 +768,77 @@ async function checkAccount(account, index) {
         previousCookies: [account.cookie]
     };
     let label = accountLabel(account, index);
-    const session = {
-        cookie: account.cookie,
-        onUpdate: function (cookie) {
-            try {
-                persistSessionState(state, cookie);
-            } catch (e) {
-                log("保存账号状态失败: " + errorMessage(e));
+    let daily = null;
+    let session = null;
+    let lastFailure = "";
+    let sawLoginPage = false;
+
+    // 兼容 www / edge 两个域名，优先使用当前 V2EX 登录入口 edge.v2ex.com。
+    for (let i = 0; i < SITE_URLS.length; i++) {
+        const baseUrl = SITE_URLS[i];
+        const probe = { cookie: account.cookie };
+        try {
+            const response = await sessionGet(
+                probe,
+                baseUrl + "/mission/daily",
+                baseUrl + "/mission/daily"
+            );
+            if (pageNeedsLogin(response)) {
+                sawLoginPage = true;
+                continue;
             }
-            if (state.username) label = state.username;
+            if (response.status < 200 || response.status >= 400) {
+                lastFailure = "HTTP " + (response.status || "?");
+                continue;
+            }
+            daily = response;
+            session = {
+                baseUrl: baseUrl,
+                cookie: probe.cookie,
+                onUpdate: null
+            };
+            break;
+        } catch (e) {
+            lastFailure = errorMessage(e);
+            log("尝试 " + baseUrl + " 失败: " + lastFailure);
         }
-    };
+    }
 
-    try {
-        const daily = await sessionGet(session, BASE_URL + "/mission/daily", BASE_URL + "/mission/daily");
-        const dailyHtml = daily.body || "";
-
-        if (pageNeedsLogin(daily)) {
+    if (!session || !daily) {
+        if (sawLoginPage) {
             return { label: label, message: "Cookie 已失效，请重新登录并打开个人主页" };
         }
-        if (daily.status < 200 || daily.status >= 400) {
-            return { label: label, message: "签到失败 | HTTP " + (daily.status || "?") };
-        }
+        return { label: label, message: "签到失败 | " + (lastFailure || "无法访问 V2EX") };
+    }
 
-        const loginUsername = extractLoginUsername(dailyHtml);
-        if (loginUsername) {
-            if (state.username.toLowerCase() !== loginUsername.toLowerCase()) {
-                state.username = loginUsername;
-                state.id = makeAccountId(state.uid, state.username, session.cookie);
-            }
-            label = loginUsername;
-            persistSessionState(state, session.cookie);
+    session.onUpdate = function (cookie) {
+        try {
+            persistSessionState(state, cookie);
+        } catch (e) {
+            log("保存账号状态失败: " + errorMessage(e));
         }
+        if (state.username) label = state.username;
+    };
+    persistSessionState(state, session.cookie);
 
+    const dailyHtml = daily.body || "";
+    const loginUsername = extractLoginUsername(dailyHtml);
+    if (loginUsername) {
+        state.username = loginUsername;
+        label = loginUsername;
+        state.id = makeAccountId(state.uid, state.username, session.cookie);
+        persistSessionState(state, session.cookie);
+    }
+
+    try {
         let days = parseDays(dailyHtml);
         const once = parseOnce(dailyHtml);
 
         if (once) {
             const redeem = await sessionGet(
                 session,
-                BASE_URL + "/mission/daily/redeem?once=" + encodeURIComponent(once),
-                BASE_URL + "/mission/daily"
+                session.baseUrl + "/mission/daily/redeem?once=" + encodeURIComponent(once),
+                session.baseUrl + "/mission/daily"
             );
 
             if (pageNeedsLogin(redeem)) {
@@ -753,7 +848,11 @@ async function checkAccount(account, index) {
                 return { label: label, message: "签到失败 | HTTP " + (redeem.status || "?") };
             }
 
-            const after = await sessionGet(session, BASE_URL + "/mission/daily", BASE_URL + "/mission/daily");
+            const after = await sessionGet(
+                session,
+                session.baseUrl + "/mission/daily",
+                session.baseUrl + "/mission/daily"
+            );
             if (pageNeedsLogin(after)) {
                 return { label: label, message: "Cookie 已失效，请重新登录并打开个人主页" };
             }
@@ -786,7 +885,8 @@ async function checkAccount(account, index) {
 }
 
 async function handleCron() {
-    const hasNewStore = $persistentStore.read(STORE_KEY) !== null;
+    const storedRaw = $persistentStore.read(STORE_KEY);
+    const hasNewStore = storedRaw !== null && storedRaw !== undefined && String(storedRaw).trim().length > 0;
     const accounts = loadAccountsFromStore();
 
     if (!hasNewStore && accounts.length) {
@@ -813,7 +913,7 @@ if (typeof $response !== "undefined") {
     $done({});
 } else if (typeof $request !== "undefined") {
     try {
-        handleLegacyRequestCapture();
+        handleRequestCapture();
     } catch (e) {
         log("Cookie 抓取异常: " + errorMessage(e));
     }

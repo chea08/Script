@@ -1,15 +1,15 @@
 #!name=V2EX签到
-#!desc=每日领取金币奖励\n支持多账号：分别登录每个账号并打开个人主页即可自动保存\n首次使用请访问个人主页获取Cookie
+#!desc=每日领取铜币奖励\n支持多账号：登录后分别打开 V2EX 页面即可自动保存 Cookie\n首次使用请登录并打开 V2EX 页面
 #!author=凉心
 #!category=凉心Tools
 #!date=2026-12-19
 #!arguments=CronExp:10 0 * * *
-#!arguments-desc=CronExp:签到时间 (Cron)
+#!arguments-desc=CronExp:签到时间（Cron 表达式）
 
 [Script]
-v2ex_cookie = type=http-response,pattern=^https?:\/\/www\.v2ex\.com\/member\/[^\/]+,requires-body=true,max-size=1048576,full-header-mode=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.js
+v2ex_cookie = type=http-request,pattern=^https?:\/\/(?:(?:www|edge)\.)?v2ex\.com\/,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.js
 
-v2ex_checkin = type=cron,cronexp={{{CronExp}}},timeout=120,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.js
+v2ex_checkin = type=cron,cronexp={{{CronExp}}},timeout=120,wake-system=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.js
 
 [MITM]
-hostname = %APPEND% www.v2ex.com
+hostname = %APPEND% v2ex.com,www.v2ex.com,edge.v2ex.com
