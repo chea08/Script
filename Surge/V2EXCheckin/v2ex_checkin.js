@@ -1,9 +1,9 @@
 /**
  * @name         V2EX 签到（多账号）
  * @author       凉心
- * @version      2.2.0
- * @description  访问 V2EX 页面触发自动签到，支持多账号；直接抓取请求 Cookie，适配 iOS / 新版 V2EX
- * @timestamp    2026-12-20
+ * @version      2.3.0
+ * @description  逐账号领取并核验 V2EX 每日登录奖励
+ * @timestamp    2026-12-23
  */
 
 const STORE_KEY = "v2ex_accounts";
@@ -19,9 +19,10 @@ function log(message) {
     } catch (_) {}
 }
 
-function notify(subtitle, body) {
+function notify(subtitle, body, url) {
     try {
-        $notification.post("V2EX", subtitle || "", body || "");
+        const options = url ? { action: "open-url", url: url } : {};
+        $notification.post("V2EX", subtitle || "", body || "", options);
     } catch (e) {
         log("通知失败: " + errorMessage(e));
     }
@@ -461,7 +462,7 @@ function pageNeedsLogin(response) {
 
     if (/需要先登录|请先登录|You\s+need\s+to\s+sign\s+in|Sign\s+in\s+to\s+continue|Please\s+sign\s+in/i.test(html)) return true;
     if (/<form\b[^>]*\baction=["']\/signin\b/i.test(html)) return true;
-    if (/<title>[^<]*(?:登录|Sign\s*In|Log\s*In)[^<]*<\/title>/i.test(html)) return true;
+    if (/<title>\s*(?:V2EX\s*[›»\-·|]\s*)?(?:登录|Sign\s*In|Log\s*In)\s*(?:[›»\-·|]\s*V2EX)?\s*<\/title>/i.test(html)) return true;
 
     const header = extractHeaderArea(html);
     const hasSigninLink = /href=["'](?:https?:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/(?:signin|login)(?:[?"'?#])/i.test(header);
@@ -577,7 +578,7 @@ function resolveUrl(baseUrl, location) {
 }
 
 function isV2exUrl(url) {
-    return /^https?:\/\/(?:(?:www|edge)\.)?v2ex\.com(?:\/|$)/i.test(String(url || ""));
+    return /^https:\/\/(?:(?:www|edge)\.)?v2ex\.com(?:\/|$)/i.test(String(url || ""));
 }
 
 function rawGet(url, cookie, referer) {
@@ -619,6 +620,7 @@ async function sessionGet(session, url, referer) {
 
     for (let hop = 0; hop < 6; hop++) {
         const response = await rawGet(currentUrl, session.cookie, currentReferer);
+        response.url = currentUrl;
         session.cookie = mergeCookie(session.cookie, response.setCookies);
         if (session.onUpdate) {
             try {
@@ -660,7 +662,7 @@ function persistSessionState(state, cookie) {
         id: state.id,
         uid: state.uid,
         username: state.username,
-        cookie: sessionCookieWithPrevious(state, cookie),
+        cookie: cookie,
         previousCookies: state.previousCookies
     });
     if (result && result.account) {
@@ -668,10 +670,6 @@ function persistSessionState(state, cookie) {
         state.uid = result.account.uid;
         state.username = result.account.username;
     }
-}
-
-function sessionCookieWithPrevious(state, cookie) {
-    return cookie;
 }
 
 function parseDays(html) {
@@ -690,37 +688,68 @@ function parseDays(html) {
     return "";
 }
 
+// 只解析任务页上的领取入口，不执行页面脚本，也不从首页帖子中提取状态。
 function parseOnce(html) {
-    const text = String(html || "");
-    const match = text.match(/\/mission\/daily\/redeem\?once=([^"'&<>\s]+)/i)
-        || text.match(/redeem\?once=([^"'&<>\s]+)/i);
-    return match ? decodeSafe(match[1]) : "";
+    const controls = String(html || "").replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+        .match(/<(?:a|input|button)\b[^>]*>/gi) || [];
+    for (let i = 0; i < controls.length; i++) {
+        const text = controls[i].replace(/&(?:amp|#38);/gi, "&").replace(/&(?:quot|#39|#x27);/gi, "'");
+        const match = text.match(/["'](?:(?:https:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/mission\/daily\/|\.\/)?redeem\?(?:[^"'<>\s#]*&)?once=([^"'&<>\s#)]+)/i);
+        if (match) return decodeSafe(match[1]);
+    }
+    return "";
 }
 
-function isAlreadyClaimed(html) {
-    const text = String(html || "");
-    return /每日登录奖励已领取/.test(text)
-        || /每日登录奖励[\s\S]{0,120}(?:已经|已)[\s\S]{0,12}领取/.test(text)
-        || /已领取每日登录奖励/.test(text)
-        || /今日.{0,12}已.{0,6}(?:签到|领取)/.test(text)
-        || /今天.{0,12}已.{0,6}(?:签到|领取)/.test(text)
-        || /(?:每日登录奖励|登录奖励)[\s\S]{0,120}?(?:已签到|已领取|已经领取)/.test(text)
-        || /Daily\s+login\s+reward[\s\S]{0,120}?(?:claimed|received)/i.test(text)
-        || /already\s+(?:claimed|received)[^<]{0,80}daily\s+login\s+reward/i.test(text);
+function pageText(html) {
+    return String(html || "")
+        .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+        .replace(/<[^>]+>|&(?:nbsp|#160|#xa0);/gi, " ")
+        .replace(/\s+/g, " ").trim();
 }
 
-function extractReward(html) {
-    const text = String(html || "");
-    const patterns = [
-        /已?成功领取每日登录奖励[\s\S]{0,500}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
-        /每日登录奖励[\s\S]{0,500}?([+-]\s*\d+)\s*(?:枚|个)?\s*铜币/,
-        /领取[^<]{0,200}?([+-]?\s*\d+)\s*(?:枚|个)?\s*铜币/,
-        /Daily\s+login\s+reward[\s\S]{0,500}?([+-]?\s*\d+)\s*(?:bronze|copper)/i,
-        /([+-]\s*\d+)\s*(?:枚|个)?\s*铜币[\s\S]{0,200}?每日登录奖励/
-    ];
-    for (let i = 0; i < patterns.length; i++) {
-        const match = text.match(patterns[i]);
-        if (match) return match[1].replace(/\s+/g, "");
+function isAlreadyClaimed(text) {
+    return /每日登录奖励\s*(?:今日|今天)?\s*(?:已(?:经|成功)?\s*领取|领取成功)/.test(text)
+        || /(?:已(?:经|成功)?|(?:^|[^未没不])成功)\s*领取(?:了)?\s*(?:今日的?)?每日登录奖励/.test(text)
+        || /(?:今日|今天)\s*已(?:经)?\s*(?:签到|领取)/.test(text)
+        || /daily\s+(?:login\s+)?reward\s+(?:(?:has\s+been|was|is)\s+)?(?:already\s+)?(?:claimed|received)\b/i.test(text)
+        || /(?:already|successfully)\s+(?:claimed|received)\s+(?:(?:your|the)\s+)?daily\s+(?:login\s+)?reward/i.test(text);
+}
+
+function rewardAmount(text) {
+    const match = text.match(/(?:每日登录奖励|daily\s+login\s+reward)\s*[:：]?\s*(?:已(?:经|成功)?领取|领取成功|获得|claimed)?\s*(\+?\s*\d+(?:\.\d+)?)\s*(?:枚|个)?\s*(?:铜币|bronze|copper)/i)
+        || text.match(/(?:每日登录奖励|daily\s+login\s+reward)\s*(\+\s*\d+(?:\.\d+)?)(?:\s|$)/i);
+    const value = match ? match[1].replace(/\s/g, "") : "";
+    return Number(value) > 0 ? value : "";
+}
+
+function beijingDay(time) {
+    return new Date(time + 8 * 3600000).toISOString().slice(0, 10);
+}
+
+// 余额页还包含历史流水。日期、奖励类型和入账金额必须来自同一条记录。
+function todayReward(html) {
+    const today = beijingDay(Date.now());
+    const rows = String(html || "").match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        // 其他交易的备注可能引用带有“每日登录奖励”字样的主题标题。
+        const text = pageText(row.replace(/<a\b[^>]*href=["'][^"']*\/t\/\d+[^>]*>[\s\S]*?<\/a>/gi, " "));
+        if (!/(?:每日登录奖励|daily\s+login\s+reward)/i.test(text)) continue;
+        const date = row.match(/\b(\d{4})[-\/年](\d{1,2})[-\/月](\d{1,2})(?!\d)/);
+        const timestamp = row.match(/\bdatetime=["'](\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))["']/i);
+        if (timestamp) {
+            const time = Date.parse(timestamp[1]);
+            if (isNaN(time) || beijingDay(time) !== today) continue;
+        } else if (date) {
+            const day = date[1] + "-" + ("0" + date[2]).slice(-2) + "-" + ("0" + date[3]).slice(-2);
+            if (day !== today) continue;
+        } else if (!/^(?:今天|今日|Today\b)/i.test(text)) {
+            continue;
+        }
+        const amount = rewardAmount(text);
+        if (amount) return amount;
+        const positive = row.match(/<(?:span|td)\b[^>]*class=["'][^"']*\bpositive\b[^"']*["'][^>]*>\s*(\+?\d+(?:\.\d+)?)\s*</i);
+        if (positive && Number(positive[1]) > 0) return positive[1];
     }
     return "";
 }
@@ -747,11 +776,6 @@ function formatBalance(html) {
     return result;
 }
 
-function responseSucceeded(response) {
-    const status = Number(response && response.status || 0);
-    return status >= 200 && status < 400;
-}
-
 function looksLikeLoggedInPage(html) {
     const text = String(html || "");
     if (extractLoginUsername(text)) return true;
@@ -765,214 +789,115 @@ function looksLikeLoggedInPage(html) {
     return hasAccountNav && !hasSignin;
 }
 
-async function fetchBalance(session, referer) {
+// 任务页偶尔会跳回首页或登录页，不能把这些页面当作领取凭据。
+async function getPage(session, path, referer) {
     try {
-        const baseUrl = session.baseUrl || BASE_URL;
-        const response = await sessionGet(
-            session,
-            baseUrl + "/balance",
-            referer || baseUrl + "/"
-        );
-        if (pageNeedsLogin(response) || !responseSucceeded(response)) {
-            return "";
+        const response = await sessionGet(session, session.baseUrl + path, referer);
+        if (pageNeedsLogin(response)) return { login: true, error: "需要登录" };
+        if (response.status < 200 || response.status >= 300) {
+            return { error: "HTTP " + (response.status || "?") };
         }
-        return response.body || "";
-    } catch (e) {
-        log("获取余额失败: " + errorMessage(e));
-        return "";
+        const finalPath = response.url.slice(originOf(response.url).length).split(/[?#]/)[0].replace(/\/$/, "");
+        const expectedPath = path.split("?")[0];
+        const backToDaily = expectedPath === "/mission/daily/redeem" && finalPath === "/mission/daily";
+        if (path !== "/" && finalPath !== expectedPath && !backToDaily) {
+            return { error: "页面跳转异常" };
+        }
+        if (!response.body) return { error: "页面为空" };
+        session.baseUrl = originOf(response.url);
+        return { html: response.body };
+    } catch (_) {
+        // 网络错误可能含有完整请求地址，通知和日志中不输出领取参数。
+        return { error: "网络请求失败" };
     }
 }
 
-function expiredMessage() {
-    return "Cookie 已失效，请重新登录并打开 V2EX 页面";
-}
-
-function signedInMessage(label, days, reward, balance, claimed) {
-    if (claimed) {
-        return {
-            label: label,
-            message: "今日已签到 | 已访问 V2EX"
-                + (days ? " | 连续 " + days + " 天" : "")
-                + (balance ? " | 余额 " + balance : "")
-        };
-    }
-    if (reward) {
-        return {
-            label: label,
-            message: "签到成功 | 已访问 V2EX 自动签到"
-                + (days ? " | 连续 " + days + " 天" : "")
-                + " | 奖励 " + reward + " 铜币"
-                + (balance ? " | 余额 " + balance : "")
-        };
-    }
+function dailyStatus(html) {
+    const text = pageText(html);
+    const claimed = isAlreadyClaimed(text);
     return {
-        label: label,
-        message: "已访问 V2EX | 自动签到已触发"
-            + (days ? " | 连续 " + days + " 天" : "")
-            + (balance ? " | 余额 " + balance : "")
+        claimed: claimed,
+        once: claimed ? "" : parseOnce(html),
+        days: parseDays(text),
+        reward: claimed ? rewardAmount(text) : ""
+    };
+}
+
+async function checkSite(account, baseUrl) {
+    const session = { baseUrl: baseUrl, cookie: account.cookie };
+    const home = await getPage(session, "/");
+    if (home.error) return { login: home.login, message: "首页" + home.error };
+
+    const daily = await getPage(session, "/mission/daily", session.baseUrl + "/");
+    if (daily.login) return { login: true, message: "每日任务需要登录" };
+    const status = dailyStatus(daily.html);
+    const username = extractLoginUsername(daily.html) || extractLoginUsername(home.html);
+    const loggedIn = username || looksLikeLoggedInPage(home.html) || status.once || status.claimed;
+    if (loggedIn) {
+        const state = {
+            id: account.id, uid: account.uid, username: username || account.username,
+            cookie: account.cookie, previousCookies: [account.cookie]
+        };
+        persistSessionState(state, session.cookie);
+        session.onUpdate = function (cookie) { persistSessionState(state, cookie); };
+    }
+
+    let reason = daily.error ? "任务页" + daily.error : "未找到领取入口";
+    if (status.once) {
+        // 只提交一次。即使请求超时，也先复查任务状态，避免换域名重复领取。
+        const referer = session.baseUrl + "/mission/daily";
+        const redeem = await getPage(session, "/mission/daily/redeem?once=" + encodeURIComponent(status.once), referer);
+        const result = dailyStatus(redeem.html);
+        const after = await getPage(session, "/mission/daily", referer);
+        const checked = dailyStatus(after.html);
+        status.claimed = checked.claimed || (result.claimed && !checked.once);
+        status.days = checked.days || result.days || status.days;
+        status.reward = status.claimed ? (result.reward || checked.reward) : "";
+        reason = redeem.error ? "领取请求" + redeem.error
+            : after.error ? "复查任务页" + after.error
+            : checked.once ? "任务页仍显示未领取" : "未找到领取成功记录";
+    }
+
+    const ledger = await getPage(session, "/balance", session.baseUrl + "/");
+    const reward = todayReward(ledger.html);
+    const balance = formatBalance(ledger.html);
+    const complete = !!(status.claimed || reward);
+    let message;
+    if (reward) {
+        message = (status.once ? "签到成功" : "今日已签到") + " | 奖励 " + reward + " 铜币";
+    } else if (status.claimed) {
+        message = "任务页显示已领取" + (status.reward ? " " + status.reward + " 铜币" : "")
+            + " | 今日入账未确认" + (ledger.error ? "（余额页" + ledger.error + "）" : "");
+    } else {
+        if (!loggedIn && !daily.html && ledger.login) return { login: true, message: "余额页需要登录" };
+        message = reason + (ledger.error ? " | 余额页" + ledger.error : " | 未查到今日奖励");
+    }
+    if (complete && status.days) message += " | 连续 " + status.days + " 天";
+    if (balance) message += " | 余额 " + balance;
+    return {
+        label: username, message: message, complete: complete, submitted: !!status.once,
+        url: status.claimed && !reward ? session.baseUrl + "/balance" : "",
+        cookie: session.cookie, baseUrl: session.baseUrl
     };
 }
 
 async function checkAccount(account, index) {
-    const state = {
-        id: account.id,
-        uid: account.uid,
-        username: account.username,
-        cookie: account.cookie,
-        previousCookies: [account.cookie]
-    };
-    let label = accountLabel(account, index);
-    let home = null;
-    let session = null;
-    let lastFailure = "";
-    let sawLoginPage = false;
-
-    // 访问 V2EX 页面本身会触发自动签到；同时用首页登录态验证 Cookie。
-    // 兼容 www / edge 两个域名，优先使用当前 V2EX 登录入口 edge.v2ex.com。
+    const label = accountLabel(account, index);
+    let failure;
     for (let i = 0; i < SITE_URLS.length; i++) {
-        const baseUrl = SITE_URLS[i];
-        const probe = { cookie: account.cookie };
-        try {
-            const response = await sessionGet(probe, baseUrl + "/", baseUrl + "/");
-            if (pageNeedsLogin(response)) {
-                sawLoginPage = true;
-                continue;
-            }
-            if (!responseSucceeded(response)) {
-                lastFailure = "HTTP " + (response.status || "?");
-                continue;
-            }
-            if (!looksLikeLoggedInPage(response.body || "")) {
-                lastFailure = "未检测到登录状态";
-                continue;
-            }
-            home = response;
-            session = {
-                baseUrl: baseUrl,
-                cookie: probe.cookie,
-                onUpdate: null
-            };
-            break;
-        } catch (e) {
-            lastFailure = errorMessage(e);
-            log("尝试 " + baseUrl + " 失败: " + lastFailure);
-        }
+        const result = await checkSite(account, SITE_URLS[i]);
+        if (result.login) continue;
+        if (result.complete) return { label: result.label || label, message: result.message, url: result.url };
+        if (!failure || result.submitted || (!failure.baseUrl && result.baseUrl)) failure = result;
+        if (result.submitted) break;
+        if (result.cookie) account.cookie = result.cookie;
     }
-
-    if (!session || !home) {
-        if (sawLoginPage) {
-            return { label: label, message: expiredMessage() };
-        }
-        return { label: label, message: "签到失败 | " + (lastFailure || "无法访问 V2EX") };
-    }
-
-    session.onUpdate = function (cookie) {
-        try {
-            persistSessionState(state, cookie);
-        } catch (e) {
-            log("保存账号状态失败: " + errorMessage(e));
-        }
-        if (state.username) label = state.username;
+    if (!failure) return { label: label, message: "Cookie 已失效，请重新登录并打开 V2EX 页面" };
+    return {
+        label: failure.label || label,
+        message: "未确认签到 | " + failure.message,
+        url: (failure.baseUrl || BASE_URL) + "/mission/daily"
     };
-    persistSessionState(state, session.cookie);
-
-    const homeHtml = home.body || "";
-    const loginUsername = extractLoginUsername(homeHtml);
-    if (loginUsername) {
-        state.username = loginUsername;
-        label = loginUsername;
-        state.id = makeAccountId(state.uid, state.username, session.cookie);
-        persistSessionState(state, session.cookie);
-    }
-
-    try {
-        let days = parseDays(homeHtml);
-        let reward = extractReward(homeHtml);
-        let claimed = isAlreadyClaimed(homeHtml);
-
-        // 旧版 /mission/daily + once 兑换流程仅在站点仍提供时作为兼容回退。
-        if (!reward && !claimed) {
-            try {
-                const daily = await sessionGet(
-                    session,
-                    session.baseUrl + "/mission/daily",
-                    session.baseUrl + "/"
-                );
-                if (pageNeedsLogin(daily)) {
-                    return { label: label, message: expiredMessage() };
-                }
-                if (responseSucceeded(daily)) {
-                    const dailyHtml = daily.body || "";
-                    days = parseDays(dailyHtml) || days;
-                    reward = extractReward(dailyHtml) || reward;
-                    claimed = isAlreadyClaimed(dailyHtml) || claimed;
-                    const once = parseOnce(dailyHtml);
-
-                    if (once) {
-                        const redeem = await sessionGet(
-                            session,
-                            session.baseUrl + "/mission/daily/redeem?once=" + encodeURIComponent(once),
-                            session.baseUrl + "/mission/daily"
-                        );
-                        if (pageNeedsLogin(redeem)) {
-                            return { label: label, message: expiredMessage() };
-                        }
-                        if (!responseSucceeded(redeem)) {
-                            lastFailure = "领取接口 HTTP " + (redeem.status || "?");
-                            log("旧签到兑换失败，继续确认访问签到结果: " + lastFailure);
-                        } else {
-                            const after = await sessionGet(
-                                session,
-                                session.baseUrl + "/mission/daily",
-                                session.baseUrl + "/mission/daily"
-                            );
-                            if (pageNeedsLogin(after)) {
-                                return { label: label, message: expiredMessage() };
-                            }
-                            if (responseSucceeded(after)) {
-                                days = parseDays(after.body || "") || days;
-                                reward = extractReward(redeem.body || "")
-                                    || extractReward(after.body || "")
-                                    || reward;
-                                claimed = isAlreadyClaimed(after.body || "") || claimed;
-                            } else {
-                                reward = extractReward(redeem.body || "") || reward;
-                            }
-
-                            let balance = "";
-                            if (!reward) {
-                                const balanceHtml = await fetchBalance(session, session.baseUrl + "/");
-                                balance = formatBalance(balanceHtml);
-                                reward = extractReward(balanceHtml);
-                                if (!days) days = parseDays(balanceHtml);
-                            }
-                            return {
-                                label: label,
-                                message: "签到成功 | 连续 " + (days || "?") + " 天"
-                                    + (reward ? " | 奖励 " + reward + " 铜币" : "")
-                                    + (balance ? " | 余额 " + balance : "")
-                            };
-                        }
-                    }
-                } else {
-                    log("旧签到页不可用: HTTP " + (daily.status || "?"));
-                }
-            } catch (e) {
-                log("旧签到页兼容检查失败: " + errorMessage(e));
-            }
-        }
-
-        // 首页访问已触发自动签到；再查余额和奖励记录确认结果。
-        const balanceHtml = await fetchBalance(session, session.baseUrl + "/");
-        const balance = formatBalance(balanceHtml);
-        if (!reward) reward = extractReward(balanceHtml);
-        if (!days) days = parseDays(balanceHtml);
-        if (isAlreadyClaimed(balanceHtml)) claimed = true;
-
-        return signedInMessage(label, days, reward, balance, claimed);
-    } catch (e) {
-        return { label: label, message: "脚本异常 | " + errorMessage(e) };
-    }
 }
 
 async function handleCron() {
@@ -990,8 +915,12 @@ async function handleCron() {
     }
 
     for (let i = 0; i < accounts.length; i++) {
-        const result = await checkAccount(accounts[i], i);
-        notify(result.label, result.message);
+        try {
+            const result = await checkAccount(accounts[i], i);
+            notify(result.label, result.message, result.url);
+        } catch (_) {
+            notify(accountLabel(accounts[i], i), "未确认签到 | 处理账号时发生异常");
+        }
     }
 }
 
