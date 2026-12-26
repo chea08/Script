@@ -2,7 +2,7 @@
 #!desc=定时领取 V2EX 每日登录奖励，按北京时间核对当天入账记录。\nCookie 保存和签到由两个独立脚本执行，支持多账号。
 #!author=凉心
 #!category=凉心Tools
-#!date=2026-12-23
+#!date=2026-12-26
 #!version=2.4.0
 #!arguments=CronExp:10 0 * * *
 #!arguments-desc=CronExp:签到时间（Cron 表达式）

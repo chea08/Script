@@ -3,7 +3,7 @@
  * @author       凉心
  * @version      2.4.0
  * @description  逐账号领取并核验 V2EX 每日登录奖励
- * @timestamp    2026-12-23
+ * @timestamp    2026-12-26
  */
 
 const STORE_KEY = "v2ex_accounts";
