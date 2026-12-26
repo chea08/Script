@@ -1,7 +1,7 @@
 /**
  * @name         V2EX 签到（多账号）
  * @author       凉心
- * @version      2.3.0
+ * @version      2.4.0
  * @description  逐账号领取并核验 V2EX 每日登录奖励
  * @timestamp    2026-12-23
  */
@@ -73,13 +73,6 @@ function headerValues(headers, targetName) {
 function firstHeader(headers, name) {
     const values = headerValues(headers, name);
     return values.length ? values[0] : "";
-}
-
-function getRequestCookie(headers) {
-    const values = headerValues(headers, "cookie");
-    return values.map(function (value) {
-        return value.trim().replace(/;+$/, "");
-    }).filter(Boolean).join("; ");
 }
 
 function splitCombinedSetCookie(value) {
@@ -341,20 +334,11 @@ function upsertAccount(candidate) {
         });
         accounts.push(created);
         saveAccounts(accounts);
-        return {
-            account: created,
-            isNew: true,
-            changed: true,
-            authChanged: true,
-            total: accounts.length
-        };
+        return created;
     }
 
     const primaryIndex = matchIndexes[0];
     const existing = accounts[primaryIndex];
-    const previousCookie = existing.cookie;
-    const previousAuth = authFingerprint(previousCookie);
-
     existing.uid = candidate.uid || existing.uid;
     existing.username = candidate.username || existing.username;
     existing.cookie = candidate.cookie || existing.cookie;
@@ -365,21 +349,8 @@ function upsertAccount(candidate) {
         if (matchIndexes[i] !== primaryIndex) accounts.splice(matchIndexes[i], 1);
     }
 
-    accounts[primaryIndex] = existing;
     saveAccounts(accounts);
-
-    return {
-        account: existing,
-        isNew: false,
-        changed: existing.cookie !== previousCookie,
-        authChanged: previousAuth !== authFingerprint(existing.cookie),
-        total: accounts.length
-    };
-}
-
-function extractTargetUsername(url) {
-    const match = String(url || "").match(/\/member\/([^\/?#]+)/i);
-    return match ? decodeSafe(match[1]) : "";
+    return existing;
 }
 
 function extractHeaderArea(html) {
@@ -429,23 +400,6 @@ function extractLoginUsername(html) {
     return "";
 }
 
-function extractProfileUid(html) {
-    const text = String(html || "");
-    const patterns = [
-        /<img\b[^>]*\bclass=["'][^"']*\bavatar\b[^"']*["'][^>]*\bdata-uid=["'](\d+)["'][^>]*>/i,
-        /<img\b[^>]*\bdata-uid=["'](\d+)["'][^>]*\bclass=["'][^"']*\bavatar\b[^"']*["'][^>]*>/i,
-        /\bclass=["'][^"']*\bavatar\b[^"']*["'][^>]*\bdata-uid=["'](\d+)["']/i,
-        /\bdata-uid=["'](\d+)["'][^>]*\bclass=["'][^"']*\bavatar\b/i,
-        /\bdata-uid=["'](\d+)["']/i,
-        /"identifier"\s*:\s*"(\d+)"/i
-    ];
-    for (let i = 0; i < patterns.length; i++) {
-        const match = text.match(patterns[i]);
-        if (match) return match[1];
-    }
-    return "";
-}
-
 function isSigninLocation(location) {
     return /^(?:https?:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/(?:signin|login)(?:[\/?#]|$)/i.test(String(location || "").trim());
 }
@@ -468,99 +422,6 @@ function pageNeedsLogin(response) {
     const hasSigninLink = /href=["'](?:https?:\/\/(?:(?:www|edge)\.)?v2ex\.com)?\/(?:signin|login)(?:[?"'?#])/i.test(header);
     if (hasSigninLink && !/(?:\/signout\b|Sign\s*out|Log\s*out|退出登录|登出)/i.test(header)) return true;
     return false;
-}
-
-function normalizeCookieHeader(cookieHeader) {
-    return stringifyCookiePairs(parseCookiePairs(cookieHeader));
-}
-
-function saveCapturedCookie(cookieHeader, extra) {
-    const cookie = normalizeCookieHeader(cookieHeader);
-    if (!cookie) return null;
-
-    const a2 = getCookieValue(cookie, "A2");
-    if (!a2) {
-        log("未检测到 A2 登录 Cookie，跳过保存");
-        return null;
-    }
-
-    const meta = extra || {};
-    const result = upsertAccount({
-        id: makeAccountId(meta.uid || "", meta.username || "", cookie),
-        uid: meta.uid || "",
-        username: meta.username || "",
-        cookie: cookie,
-        previousCookies: meta.previousCookies || []
-    });
-    $persistentStore.write(cookie, LEGACY_KEY);
-
-    const username = result.account && result.account.username ? result.account.username : "";
-    const label = username || ("账号 " + result.total);
-    if (result.isNew) {
-        notify("Cookie 已保存", (username ? "已添加账号 " + username : "已添加账号") + "（共 " + result.total + " 个）");
-        log("新增账号: " + label);
-    } else if (result.authChanged) {
-        notify("Cookie 已更新", label + "（共 " + result.total + " 个）");
-        log("已更新登录 Cookie: " + label);
-    } else if (result.changed) {
-        log("已更新账号 Cookie: " + label);
-    }
-    return result;
-}
-
-function isCapturePage(url) {
-    return /^https?:\/\/(?:(?:www|edge)\.)?v2ex\.com\/(?:$|[?#]|(?:member|mission|balance|notifications|settings|t|go|recent|changes|all)(?:\/|[?#]|$))/i.test(String(url || ""));
-}
-
-function handleRequestCapture() {
-    const cookie = normalizeCookieHeader(getRequestCookie($request && $request.headers || {}));
-    if (!cookie) return;
-
-    if (!getCookieValue(cookie, "A2")) {
-        if (isCapturePage($request && $request.url)) {
-            log("未检测到 A2 登录 Cookie，请确认已在 V2EX 登录");
-        }
-        return;
-    }
-
-    // 避免页面静态资源请求反复写入同一份 Cookie。
-    const lastCookie = normalizeCookieHeader($persistentStore.read(LEGACY_KEY) || "");
-    const hasAccountStore = !!$persistentStore.read(STORE_KEY);
-    if (hasAccountStore && lastCookie && lastCookie === cookie) return;
-
-    saveCapturedCookie(cookie);
-}
-
-// 兼容旧版 http-response 模块；新版模块应使用 http-request。
-function handleResponseCapture() {
-    const requestHeaders = $request && $request.headers || {};
-    const responseHeaders = $response && $response.headers || {};
-    const requestCookie = getRequestCookie(requestHeaders);
-    const mergedCookie = mergeCookie(requestCookie, getSetCookies(responseHeaders));
-    const body = $response && typeof $response.body === "string" ? $response.body : "";
-
-    if (!getCookieValue(mergedCookie, "A2")) return;
-
-    let uid = "";
-    let username = "";
-    if (body && !pageNeedsLogin({
-        status: $response && $response.status,
-        headers: responseHeaders,
-        body: body
-    })) {
-        const loginUsername = extractLoginUsername(body);
-        const targetUsername = extractTargetUsername($request && $request.url);
-        if (loginUsername && targetUsername && loginUsername.toLowerCase() === targetUsername.toLowerCase()) {
-            username = loginUsername;
-            uid = extractProfileUid(body);
-        }
-    }
-
-    saveCapturedCookie(mergedCookie, {
-        uid: uid,
-        username: username,
-        previousCookies: requestCookie ? [requestCookie] : []
-    });
 }
 
 function originOf(url) {
@@ -665,10 +526,10 @@ function persistSessionState(state, cookie) {
         cookie: cookie,
         previousCookies: state.previousCookies
     });
-    if (result && result.account) {
-        state.id = result.account.id;
-        state.uid = result.account.uid;
-        state.username = result.account.username;
+    if (result) {
+        state.id = result.id;
+        state.uid = result.uid;
+        state.username = result.username;
     }
 }
 
@@ -924,19 +785,8 @@ async function handleCron() {
     }
 }
 
-if (typeof $response !== "undefined") {
-    try {
-        handleResponseCapture();
-    } catch (e) {
-        log("Cookie 抓取异常: " + errorMessage(e));
-    }
-    $done({});
-} else if (typeof $request !== "undefined") {
-    try {
-        handleRequestCapture();
-    } catch (e) {
-        log("Cookie 抓取异常: " + errorMessage(e));
-    }
+// 旧模块的 HTTP 规则也会加载此文件。升级期间仅放行请求，避免触发签到。
+if (typeof $request !== "undefined" || typeof $response !== "undefined") {
     $done({});
 } else {
     (async function () {

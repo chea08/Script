@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const script = fs.readFileSync(__dirname + '/../v2ex_checkin.js', 'utf8');
+const cookieScript = fs.readFileSync(__dirname + '/../v2ex_cookie.js', 'utf8');
+const moduleText = fs.readFileSync(__dirname + '/../v2ex_checkin.sgmodule', 'utf8');
 const today = '2026-12-23';
 const daily = '/mission/daily';
 const redeem = daily + '/redeem?once=123';
@@ -13,8 +15,11 @@ const claimed = '每日登录奖励已领取，已连续登录 <strong>18</stron
 const signin = { status: 302, headers: [{ field: 'Location', value: '/signin?next=%2F' }] };
 const row = (date, amount) => '<tr><td>' + date + ' 00:02:30</td><td>每日登录奖励</td><td>' + amount + ' 铜币</td></tr>';
 
-async function run(routes, accounts = [{ cookie: 'A2=fixture' }]) {
-    const data = { v2ex_accounts: JSON.stringify({accounts}) };
+function run(routes, accounts = [{ cookie: 'A2=fixture' }]) {
+    return runWithStore(routes, { v2ex_accounts: JSON.stringify({accounts}) });
+}
+
+async function runWithStore(routes, data) {
     const notices = [], requests = [], logs = [];
     let done = 0;
     const context = {
@@ -184,4 +189,92 @@ test('an unavailable ledger provides a shortcut to the balance page', async () =
     assert.match(r.message, /入账未确认.*503/);
     assert.equal(r.notices[0].options.url, 'https://edge.v2ex.com/balance');
     assert.ok(!r.requests.includes(redeem));
+});
+
+// Run HTTP hooks in a separate JS context with the same mock storage as cron.
+function runHook(data, request, source = cookieScript, response) {
+    let completed = 0, network = 0, writes = 0;
+    const notes = [];
+    vm.runInNewContext(source, {
+        $request: request, $response: response,
+        $persistentStore: {
+            read: key => data[key] || null,
+            write: (value, key) => { writes++; data[key] = value; return true; }
+        },
+        $notification: { post: (title, label, message) => notes.push(label + ' ' + message) },
+        $httpClient: { get() { network++; } },
+        $done: () => { completed++; }
+    });
+    assert.equal(completed, 1);
+    assert.equal(network, 0);
+    assert.doesNotMatch(notes.join(' '), /A2=|PB3_SESSION=|fixture/);
+    return {notes, writes};
+}
+
+const visit = {url: 'https://www.v2ex.com/', headers: {Cookie: 'A2=fixture'}};
+
+test('module maps the two roles to independent scripts of the same release', () => {
+    const version = moduleText.match(/^#!version=(\S+)/m)[1];
+    const paths = moduleText.split('\n').filter(line => line.includes('script-path='));
+    assert.equal(paths.length, 2);
+    const base = 'https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/';
+    for (const [name, type, code] of [['v2ex_cookie', 'http-request', cookieScript], ['v2ex_checkin', 'cron', script]]) {
+        const rule = paths.find(line => line.startsWith(name + ' = type=' + type + ','));
+        assert.equal(rule.split('script-path=')[1], base + name + '.js?v=' + version);
+        assert.equal(code.match(/@version\s+(\S+)/)[1], version);
+    }
+    assert.doesNotMatch(cookieScript, /\$httpClient|handleCron/);
+    assert.doesNotMatch(script, /handleRequestCapture|handleResponseCapture|getRequestCookie/);
+});
+
+test('cron and capture share only local storage, keeping account metadata on update', async () => {
+    const data = {};
+    const first = runHook(data, visit);
+    assert.match(first.notes[0], /Cookie 已保存/);
+    assert.equal(runHook(data, visit).writes, 0);
+    const r = await runWithStore({'/': home, [daily]: claimed, '/balance': row(today, '+3')}, data);
+    assert.equal(r.notices[0].label, 'alice');
+    assert.match(r.message, /今日已签到/);
+    const updated = runHook(data, {url: 'https://edge.v2ex.com/', headers: [
+        {field: 'cookie', value: 'A2=fixture'}, {field: 'Cookie', value: 'PB3_SESSION=fixture2'}
+    ]});
+    assert.equal(updated.notes.length, 0);
+    const {accounts, version} = JSON.parse(data.v2ex_accounts);
+    assert.equal(version, 2);
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0].username, 'alice');
+    assert.equal(accounts[0].id, 'user:alice');
+    assert.equal(accounts[0].cookie, 'A2=fixture; PB3_SESSION=fixture2');
+});
+
+test('capture preserves a legacy account when a second account is added', async () => {
+    const data = {v2ex_cookie: 'A2=older'};
+    runHook(data, visit);
+    const r = await runWithStore((path, host, options) => {
+        const user = options.headers.Cookie === 'A2=older' ? 'bob' : 'alice';
+        return ({'/': home.replaceAll('alice', user), [daily]: claimed, '/balance': row(today, '+4')})[path];
+    }, data);
+    assert.deepEqual(r.notices.map(n => n.label), ['bob', 'alice']);
+    assert.equal(r.accounts.length, 2);
+});
+
+test('manual capture, anonymous requests and other hosts do not change storage', () => {
+    const data = {};
+    for (const req of [undefined, { ...visit, headers: {cookie: 'PB3_SESSION=guest'} },
+        {...visit, url: 'https://www.v2ex.com.invalid/'}, {...visit, url: 'http://www.v2ex.com/'}]) {
+        assert.deepEqual(runHook(data, req), {notes: [], writes: 0});
+    }
+});
+
+test('an old HTTP rule pointing at the cron file does nothing', () => {
+    for (const response of [undefined, {status: 200}]) {
+        assert.deepEqual(runHook({v2ex_cookie: 'A2=older'}, visit, script, response), {notes: [], writes: 0});
+    }
+});
+
+test('capture never replaces unreadable data with a new account', () => {
+    const data = {v2ex_accounts: 'broken'};
+    const result = runHook(data, visit);
+    assert.equal(result.writes, 0);
+    assert.match(result.notes[0], /保存失败/);
 });

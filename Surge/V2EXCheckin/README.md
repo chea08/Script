@@ -1,6 +1,13 @@
 # V2EX 每日签到（Surge）
 
-脚本按账号检查每日任务，领取可用奖励，再核对余额明细。默认每天 00:10 按设备时间执行，可在模块参数 **CronExp** 中修改。
+一个 Surge 模块包含两个可独立运行的脚本，共用同一份本地账号数据。
+
+| 脚本 | 触发方式 | 功能 |
+| --- | --- | --- |
+| [v2ex_cookie.js](./v2ex_cookie.js) | 访问 V2EX 时由 `http-request` 触发 | 在本机保存登录 Cookie，不主动发起网络请求。 |
+| [v2ex_checkin.js](./v2ex_checkin.js) | 定时或手动执行 | 读取已保存账号，领取每日奖励并核对余额明细。 |
+
+默认每天 00:10 按设备时间签到，可在模块参数 **CronExp** 中修改。
 
 ## 安装与更新
 
@@ -10,16 +17,14 @@
 https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.sgmodule
 ```
 
-已安装的用户可直接更新模块，在「外部资源」里更新脚本，再手动运行一次 **v2ex_checkin**。2.3.0 沿用原来的账号数据。若同时装有其他版本，请只启用一个，避免重复执行。
-
-- [Surge 模块](./v2ex_checkin.sgmodule)
-- [签到脚本](./v2ex_checkin.js)
+**从 2.3.0 或更早版本升级时，请先更新 [Surge 模块](./v2ex_checkin.sgmodule)，再在「外部资源」里更新两个脚本。** 旧模块仍将网页请求指向签到文件，只刷新 JS 会导致新账号无法保存。已有的有效账号可以继续使用，无需重新登录。
 
 ## 添加账号
 
 1. 确认已启用模块、脚本及 HTTPS 解密功能。在 Safari 中登录 V2EX，再打开 [V2EX 首页](https://www.v2ex.com/)。
 2. 首次保存时，Surge 会通知「Cookie 已保存」。已有账号的 Cookie 未变化时，脚本不会重复通知。
 3. 如有多个账号，分别登录并打开 V2EX 页面。定时任务会按顺序处理，每个账号单独通知。
+4. 测试签到时手动运行 **v2ex_checkin**。**v2ex_cookie** 需要浏览器请求，单独手动运行不会添加账号。
 
 脚本只保存含有 `A2` 的登录 Cookie，忽略只有 `PB3_SESSION` 的匿名请求。账号保存在 Surge 持久化存储的 `v2ex_accounts` 中，旧版单账号数据 `v2ex_cookie` 会自动迁移。请勿导出或分享登录数据。
 
