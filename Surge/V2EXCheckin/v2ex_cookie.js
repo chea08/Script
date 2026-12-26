@@ -1,7 +1,7 @@
 /**
  * @name         V2EX 获取 Cookie（多账号）
  * @author       凉心
- * @version      2.4.0
+ * @version      2.4.1
  * @description  仅在本机保存 V2EX 登录信息，供独立的定时签到脚本使用
  * @timestamp    2026-12-26
  */
@@ -143,7 +143,9 @@ function handleRequestCapture() {
 }
 
 try {
-    if (typeof $request !== "undefined" && $request && typeof $response === "undefined"
+    // 旧模块未传参数时沿用原行为。显式关闭时不读取请求或本地账号。
+    const enabled = typeof $argument === "undefined" || $argument === "true";
+    if (enabled && typeof $request !== "undefined" && $request && typeof $response === "undefined"
         && /^https:\/\/(?:(?:www|edge)\.)?v2ex\.com\//i.test($request.url || "")) {
         handleRequestCapture();
     }

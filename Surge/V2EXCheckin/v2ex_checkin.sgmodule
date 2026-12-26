@@ -1,16 +1,16 @@
 #!name=V2EX签到
-#!desc=定时领取 V2EX 每日登录奖励，按北京时间核对当天入账记录。\nCookie 保存和签到由两个独立脚本执行，支持多账号。
+#!desc=定时领取 V2EX 每日登录奖励，按北京时间核对当天入账记录。\n可单独关闭网页 Cookie 获取与保存，保留已有账号和定时签到。
 #!author=凉心
 #!category=凉心Tools
 #!date=2026-12-26
-#!version=2.4.0
-#!arguments=CronExp:10 0 * * *
-#!arguments-desc=CronExp:签到时间（Cron 表达式）
+#!version=2.4.1
+#!arguments=CronExp:10 0 * * *,EnableCookie:true
+#!arguments-desc=CronExp 设置签到时间。EnableCookie 控制网页 Cookie 获取与保存，true 开启（默认），false 关闭。关闭后仍会为已有账号签到。
 
 [Script]
-v2ex_cookie = type=http-request,pattern=^https:\/\/(?:(?:www|edge)\.)?v2ex\.com\/,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_cookie.js?v=2.4.0
+#!REQUIREMENT ('{{{EnableCookie}}}'=='true') v2ex_cookie = type=http-request,pattern=^https:\/\/(?:(?:www|edge)\.)?v2ex\.com\/,argument="{{{EnableCookie}}}",script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_cookie.js?v=2.4.1
 
-v2ex_checkin = type=cron,cronexp="{{{CronExp}}}",timeout=120,wake-system=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.js?v=2.4.0
+v2ex_checkin = type=cron,cronexp="{{{CronExp}}}",timeout=120,wake-system=true,script-path=https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.js?v=2.4.1
 
 [MITM]
-hostname = %APPEND% v2ex.com,www.v2ex.com,edge.v2ex.com
+#!REQUIREMENT ('{{{EnableCookie}}}'=='true') hostname = %APPEND% v2ex.com,www.v2ex.com,edge.v2ex.com

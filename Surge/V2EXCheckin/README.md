@@ -9,6 +9,17 @@
 
 默认每天 00:10 按设备时间签到，可在模块参数 **CronExp** 中修改。
 
+## 关闭或重新开启 Cookie 保存
+
+在 Surge 的「模块」中打开「V2EX签到」的参数设置，修改 **EnableCookie** 并保存。请使用小写值。
+
+| EnableCookie | 效果 |
+| --- | --- |
+| true（默认） | 允许从 V2EX 网页请求获取并保存登录 Cookie。添加账号或重新登录时使用。 |
+| false | 停用网页请求脚本，本模块不再追加 V2EX 的 HTTPS 解密域名。已有账号保留，定时签到和签到过程中的会话续期照常运行。 |
+
+已看到「Cookie 已保存」且不需要添加其他账号时，可以直接设为 **false**。其他模块或主配置中的 HTTPS 解密规则不受影响。按条件加载网页规则需要 Surge iOS 5.11.0 或 Mac 5.7.0 及以上版本。
+
 ## 安装与更新
 
 在 Surge 的「模块」页面选择安装新模块，填入以下地址。
@@ -17,11 +28,11 @@
 https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/v2ex_checkin.sgmodule
 ```
 
-**从 2.3.0 或更早版本升级时，请先更新 [Surge 模块](./v2ex_checkin.sgmodule)，再在「外部资源」里更新两个脚本。** 旧模块仍将网页请求指向签到文件，只刷新 JS 会导致新账号无法保存。已有的有效账号可以继续使用，无需重新登录。
+**从旧版升级时，请先更新 [Surge 模块](./v2ex_checkin.sgmodule)，再更新「外部资源」中的脚本。** 仅刷新 JS 不会增加 EnableCookie 参数。已有的有效账号可以继续使用，无需重新登录。
 
 ## 添加账号
 
-1. 确认已启用模块、脚本及 HTTPS 解密功能。在 Safari 中登录 V2EX，再打开 [V2EX 首页](https://www.v2ex.com/)。
+1. 确认 EnableCookie 为 **true**，且已启用模块、脚本及 HTTPS 解密功能。在 Safari 中登录 V2EX，再打开 [V2EX 首页](https://www.v2ex.com/)。
 2. 首次保存时，Surge 会通知「Cookie 已保存」。已有账号的 Cookie 未变化时，脚本不会重复通知。
 3. 如有多个账号，分别登录并打开 V2EX 页面。定时任务会按顺序处理，每个账号单独通知。
 4. 测试签到时手动运行 **v2ex_checkin**。**v2ex_cookie** 需要浏览器请求，单独手动运行不会添加账号。

@@ -1,7 +1,7 @@
 /**
  * @name         V2EX 签到（多账号）
  * @author       凉心
- * @version      2.4.0
+ * @version      2.4.1
  * @description  逐账号领取并核验 V2EX 每日登录奖励
  * @timestamp    2026-12-26
  */

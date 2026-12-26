@@ -192,11 +192,11 @@ test('an unavailable ledger provides a shortcut to the balance page', async () =
 });
 
 // Run HTTP hooks in a separate JS context with the same mock storage as cron.
-function runHook(data, request, source = cookieScript, response) {
+function runHook(data, request, source = cookieScript, response, argument) {
     let completed = 0, network = 0, writes = 0;
     const notes = [];
     vm.runInNewContext(source, {
-        $request: request, $response: response,
+        $request: request, $response: response, $argument: argument,
         $persistentStore: {
             read: key => data[key] || null,
             write: (value, key) => { writes++; data[key] = value; return true; }
@@ -213,9 +213,20 @@ function runHook(data, request, source = cookieScript, response) {
 
 const visit = {url: 'https://www.v2ex.com/', headers: {Cookie: 'A2=fixture'}};
 
+function moduleLines(flag) {
+    const defaultValue = moduleText.match(/^#!arguments=.*\bEnableCookie:([^,\s]+)/m)[1];
+    const rendered = moduleText.replaceAll('{{{EnableCookie}}}', flag ?? defaultValue);
+    return rendered.split('\n').map(line => {
+        if (!line.startsWith('#!REQUIREMENT ')) return line;
+        const condition = line.match(/^#!REQUIREMENT \('([^']*)'=='true'\) (.+)$/);
+        assert.ok(condition, 'unexpected module requirement');
+        return condition[1] === 'true' ? condition[2] : '';
+    });
+}
+
 test('module maps the two roles to independent scripts of the same release', () => {
     const version = moduleText.match(/^#!version=(\S+)/m)[1];
-    const paths = moduleText.split('\n').filter(line => line.includes('script-path='));
+    const paths = moduleLines().filter(line => line.includes('script-path='));
     assert.equal(paths.length, 2);
     const base = 'https://raw.githubusercontent.com/chea08/Script/main/Surge/V2EXCheckin/';
     for (const [name, type, code] of [['v2ex_cookie', 'http-request', cookieScript], ['v2ex_checkin', 'cron', script]]) {
@@ -225,6 +236,41 @@ test('module maps the two roles to independent scripts of the same release', () 
     }
     assert.doesNotMatch(cookieScript, /\$httpClient|handleCron/);
     assert.doesNotMatch(script, /handleRequestCapture|handleResponseCapture|getRequestCookie/);
+});
+
+test('EnableCookie controls only the request hook and the module HTTPS host list', () => {
+    const defaults = moduleLines();
+    assert.deepEqual(defaults, moduleLines('true'));
+    assert.ok(defaults.some(line => line.startsWith('v2ex_cookie = ') && line.includes('argument="true"')));
+    assert.ok(defaults.some(line => line.startsWith('hostname = %APPEND% ')));
+    const off = moduleLines('false');
+    assert.ok(!off.some(line => /^(?:v2ex_cookie|hostname) = /.test(line)));
+    const cron = lines => lines.filter(line => line.startsWith('v2ex_checkin = type=cron,'));
+    assert.equal(cron(defaults).length, 1);
+    assert.deepEqual(cron(off), cron(defaults));
+});
+
+test('disabled hook completes silently without reading requests or storage', () => {
+    let reads = 0;
+    const guard = new Proxy({}, {get() { reads++; throw new Error('unexpected read'); }});
+    for (const flag of ['false', '0', '', 'invalid', '{{{EnableCookie}}}']) {
+        assert.deepEqual(runHook(guard, guard, cookieScript, undefined, flag), {notes: [], writes: 0});
+    }
+    assert.equal(reads, 0);
+});
+
+test('toggling the hook preserves saved accounts and allows cron while disabled', async () => {
+    const data = {};
+    runHook(data, visit, cookieScript, undefined, 'true');
+    const before = {...data};
+    const next = {...visit, headers: {Cookie: 'A2=next'}};
+    runHook(data, next, cookieScript, undefined, 'false');
+    assert.deepEqual(data, before);
+    const r = await runWithStore({'/': home, [daily]: claimed, '/balance': row(today, '+3')}, data);
+    assert.match(r.message, /今日已签到/);
+    assert.equal(r.accounts.length, 1);
+    runHook(data, next, cookieScript, undefined, 'true');
+    assert.equal(JSON.parse(data.v2ex_accounts).accounts.length, 2);
 });
 
 test('cron and capture share only local storage, keeping account metadata on update', async () => {
